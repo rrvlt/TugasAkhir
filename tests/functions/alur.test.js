@@ -1,72 +1,23 @@
 // Tes end-to-end alur aplikasi dengan client SDK (seperti aplikasi Android) di emulator lengkap:
-// daftar warga → claims dipasang syncClaims → aktivasi → laporan + foto → RW tunjuk RT → RT kirim bukti → RW setujui.
-const {initializeApp: initAdmin, deleteApp: deleteAdmin} = require("firebase-admin/app");
-const {getFirestore: adminDb} = require("firebase-admin/firestore");
-const {getAuth: adminAuth} = require("firebase-admin/auth");
-const {initializeApp, deleteApp} = require("firebase/app");
+// daftar warga → claims → aktivasi → laporan ANONIM (createLaporan) + foto → Riwayat via laporanPrivat →
+// RW tunjuk RT → RT kirim bukti → RW setujui → notifikasi sampai ke pelapor anonim.
+const {createUserWithEmailAndPassword} = require("firebase/auth");
 const {
-  getAuth, connectAuthEmulator, createUserWithEmailAndPassword, signInWithEmailAndPassword,
-} = require("firebase/auth");
-const {
-  getFirestore, connectFirestoreEmulator, doc, setDoc, getDoc, getDocs, updateDoc, collection, query, where,
-  runTransaction, serverTimestamp,
+  doc, setDoc, getDoc, getDocs, updateDoc, collection, query, where, runTransaction, serverTimestamp,
 } = require("firebase/firestore");
-const {getStorage, connectStorageEmulator, ref, uploadBytes, getDownloadURL} = require("firebase/storage");
+const {ref, uploadBytes, getDownloadURL} = require("firebase/storage");
+const {buatKonteks, poll} = require("./klien");
 
-const PROJECT = "demo-sipadu";
-const admin = initAdmin({projectId: PROJECT}, "admin-alur");
-const aDb = adminDb(admin);
-const aAuth = adminAuth(admin);
-const klien = [];
+const k = buatKonteks("alur");
+afterAll(() => k.tutup());
 
-const tunggu = (ms) => new Promise((r) => setTimeout(r, ms));
-async function poll(fn, batas = 20000) {
-  const mulai = Date.now();
-  for (;;) {
-    const h = await fn();
-    if (h) return h;
-    if (Date.now() - mulai > batas) return null;
-    await tunggu(500);
-  }
-}
-
-// Satu instance client SDK per pengguna (seperti satu HP).
-function hp(nama) {
-  const app = initializeApp({projectId: PROJECT, apiKey: "demo", storageBucket: `${PROJECT}.appspot.com`}, nama);
-  klien.push(app);
-  const auth = getAuth(app);
-  connectAuthEmulator(auth, "http://127.0.0.1:9099", {disableWarnings: true});
-  const db = getFirestore(app);
-  connectFirestoreEmulator(db, "127.0.0.1", 8080);
-  const st = getStorage(app);
-  connectStorageEmulator(st, "127.0.0.1", 9199);
-  return {auth, db, st};
-}
-
-// Akun staf dibuat seperti Cloud Function admin nanti (Prompt 5): Auth + users/{uid}; claims oleh syncClaims.
-async function buatStaf(uid, profil) {
-  await aAuth.createUser({uid, email: `${uid}@alur.test`, password: "rahasia123"});
-  await aDb.collection("users").doc(uid).set({...profil, email: `${uid}@alur.test`});
-  await poll(async () => (await aAuth.getUser(uid)).customClaims?.role === profil.role);
-}
-
-async function masuk(perangkat, email) {
-  await signInWithEmailAndPassword(perangkat.auth, email, "rahasia123");
-  await perangkat.auth.currentUser.getIdToken(true);
-}
-
-afterAll(async () => {
-  for (const app of klien) await deleteApp(app);
-  await deleteAdmin(admin);
-});
-
-test("alur lengkap warga → RW → RT → RW dengan claims, rules, storage, dan notifikasi", async () => {
-  await buatStaf("e2eRw", {nama: "RW Uji", role: "pengawas", rw: "05", aktif: true});
-  await buatStaf("e2eRt", {nama: "RT Uji", role: "petugas", rw: "05", rt: "03", aktif: true});
-  await buatStaf("e2eRtLain", {nama: "RT 03 RW 06", role: "petugas", rw: "06", rt: "03", aktif: true});
+test("alur lengkap laporan anonim: identitas tersembunyi dari RW/RT, pelapor tetap memantau", async () => {
+  await k.buatAkun("e2eRw", {nama: "RW Uji", role: "pengawas", rw: "05", aktif: true});
+  await k.buatAkun("e2eRt", {nama: "RT Uji", role: "petugas", rw: "05", rt: "03", aktif: true});
+  await k.buatAkun("e2eRtLain", {nama: "RT 03 RW 06", role: "petugas", rw: "06", rt: "03", aktif: true});
 
   // 1. Warga mendaftar dari aplikasi (RegisterScreen).
-  const warga = hp("warga");
+  const warga = k.hp("warga");
   const cred = await createUserWithEmailAndPassword(warga.auth, "warga@alur.test", "rahasia123");
   const wUid = cred.user.uid;
   await setDoc(doc(warga.db, "users", wUid), {
@@ -79,31 +30,35 @@ test("alur lengkap warga → RW → RT → RW dengan claims, rules, storage, dan
   });
   expect(claims).toMatchObject({role: "warga", rw: "05", rt: "03", statusAkun: "menunggu", aktif: true});
 
-  // 3. Belum diverifikasi: membuat laporan ditolak.
-  const lapRef = doc(collection(warga.db, "laporan"));
-  const dataLaporan = {
-    judul: "Pohon tumbang", deskripsi: "Menutup jalan", pelaporId: wUid, status: "Menunggu",
-    timestamp: Date.now(), isAnonim: false, namaPelapor: "Warga Uji", imageUrl: "", rw: "05", rt: "03",
-  };
-  await expect(setDoc(lapRef, dataLaporan)).rejects.toThrow();
+  // 3. Belum diverifikasi: createLaporan ditolak.
+  const input = {judul: "Pohon tumbang", deskripsi: "Menutup jalan", isAnonim: true};
+  await expect(warga.panggil("createLaporan", input)).rejects.toMatchObject({code: "functions/failed-precondition"});
 
   // 4. Ketua RW mengaktifkan (sementara lewat skrip/Admin SDK; layar verifikasi di Prompt 5).
-  await aDb.collection("users").doc(wUid).update({statusAkun: "aktif"});
+  await k.aDb.collection("users").doc(wUid).update({statusAkun: "aktif"});
   await poll(async () => (await warga.auth.currentUser.getIdTokenResult(true)).claims.statusAkun === "aktif");
 
-  // 5. Kirim laporan + foto (PengaduanScreen).
-  await setDoc(lapRef, dataLaporan);
-  const fotoRef = ref(warga.st, `laporan/${lapRef.id}/foto.jpg`);
+  // 5. Kirim laporan anonim + foto (PengaduanScreen).
+  const {laporanId} = await warga.panggil("createLaporan", input);
+  const fotoRef = ref(warga.st, `laporan/${laporanId}/foto.jpg`);
   await uploadBytes(fotoRef, new Uint8Array(2048), {contentType: "image/jpeg"});
-  await updateDoc(lapRef, {imageUrl: await getDownloadURL(fotoRef)});
+  await updateDoc(doc(warga.db, "laporan", laporanId), {imageUrl: await getDownloadURL(fotoRef)});
 
-  // 6. Ketua RW 05 memilih Ketua RT di RW-nya dan menunjuk dalam transaksi (DetailLaporanScreen).
-  const rw = hp("rw");
-  await masuk(rw, "e2eRw@alur.test");
+  // 6. Riwayat warga: laporanPrivat miliknya, lalu laporan per ID (RiwayatScreen).
+  const milik = await getDocs(query(collection(warga.db, "laporanPrivat"), where("pelaporId", "==", wUid)));
+  expect(milik.docs.map((d) => d.id)).toEqual([laporanId]);
+  expect((await getDoc(doc(warga.db, "laporan", laporanId))).data().namaPelapor).toBe("Anonim");
+
+  // 7. Ketua RW 05: laporan tampil "Anonim" tanpa UID; menunjuk Ketua RT di RW-nya dalam transaksi.
+  const rw = await k.masuk("e2eRw");
+  const rwLap = doc(rw.db, "laporan", laporanId);
+  const dilihatRw = (await getDoc(rwLap)).data();
+  expect(dilihatRw.namaPelapor).toBe("Anonim");
+  expect(JSON.stringify(dilihatRw)).not.toContain(wUid);
+  await expect(getDoc(doc(rw.db, "laporanPrivat", laporanId))).rejects.toThrow();
   const daftarRt = await getDocs(query(collection(rw.db, "users"),
       where("role", "==", "petugas"), where("rw", "==", "05"), where("aktif", "==", true)));
   expect(daftarRt.docs.map((d) => d.id)).toEqual(["e2eRt"]);
-  const rwLap = doc(rw.db, "laporan", lapRef.id);
   // RT 03 dari RW 06 ditolak (nomor RT sama, RW beda).
   await expect(updateDoc(rwLap, {
     status: "Diproses", assignedPetugasId: "e2eRtLain", assignedPetugasNama: "RT 03 RW 06",
@@ -118,24 +73,24 @@ test("alur lengkap warga → RW → RT → RW dengan claims, rules, storage, dan
     });
   });
 
-  // 7. Ketua RT melihat tugasnya, mengunggah bukti, dan mengirim hasil.
-  const rt = hp("rt");
-  await masuk(rt, "e2eRt@alur.test");
+  // 8. Ketua RT melihat tugasnya (tetap "Anonim"), mengunggah bukti, mengirim hasil.
+  const rt = await k.masuk("e2eRt");
   const tugas = await getDocs(query(collection(rt.db, "laporan"), where("assignedPetugasId", "==", "e2eRt")));
-  expect(tugas.docs.map((d) => d.id)).toContain(lapRef.id);
-  const buktiRef = ref(rt.st, `laporan/${lapRef.id}/penyelesaian/b1.jpg`);
+  expect(tugas.docs.map((d) => d.id)).toContain(laporanId);
+  expect(JSON.stringify(tugas.docs.map((d) => d.data()))).not.toContain(wUid);
+  const buktiRef = ref(rt.st, `laporan/${laporanId}/penyelesaian/b1.jpg`);
   await uploadBytes(buktiRef, new Uint8Array(2048), {contentType: "image/png"});
-  await updateDoc(doc(rt.db, "laporan", lapRef.id), {
+  await updateDoc(doc(rt.db, "laporan", laporanId), {
     status: "Menunggu Verifikasi", fotoPenyelesaianUrl: await getDownloadURL(buktiRef), catatanPenyelesaian: "Sudah dipotong",
   });
 
-  // 8. Ketua RW menyetujui.
+  // 9. Ketua RW menyetujui.
   await updateDoc(rwLap, {status: "Selesai", verifiedBy: "e2eRw", verifiedByRole: "pengawas", verifiedAt: serverTimestamp()});
-  const akhir = (await getDoc(doc(warga.db, "laporan", lapRef.id))).data();
+  const akhir = (await getDoc(doc(warga.db, "laporan", laporanId))).data();
   expect(akhir.status).toBe("Selesai");
   expect(akhir.imageUrl).toContain("foto.jpg");
 
-  // 9. Pelapor menerima notifikasi status Selesai (onStatusUpdate).
+  // 10. Pelapor anonim tetap menerima notifikasi (Cloud Function membaca laporanPrivat).
   const notif = await poll(async () => {
     const s = await getDocs(collection(warga.db, "users", wUid, "notifikasi"));
     return s.docs.map((d) => d.data()).find((n) => n.body.includes("berstatus: Selesai"));

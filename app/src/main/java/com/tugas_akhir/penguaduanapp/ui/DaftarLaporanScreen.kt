@@ -39,8 +39,8 @@ fun DaftarLaporanScreen(navController: NavController) {
         val a = akses
         val reg = if (uid != null && a != null) {
             queryLaporan(FirebaseFirestore.getInstance(), uid, a)
-                .orderBy("timestamp", Query.Direction.DESCENDING)
-                .addSnapshotListener { snapshots, e ->
+                ?.orderBy("timestamp", Query.Direction.DESCENDING)
+                ?.addSnapshotListener { snapshots, e ->
                     if (e != null) {
                         pesanGagal = pesanError(e)
                         isLoading = false

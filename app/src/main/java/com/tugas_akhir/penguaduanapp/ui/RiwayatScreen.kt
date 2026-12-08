@@ -27,6 +27,7 @@ import android.widget.Toast
 import androidx.compose.ui.platform.LocalContext
 import com.tugas_akhir.penguaduanapp.util.pesanError
 import com.tugas_akhir.penguaduanapp.util.queryLaporan
+import com.tugas_akhir.penguaduanapp.util.rememberLaporanSaya
 import com.tugas_akhir.penguaduanapp.util.rememberAkses
 import com.google.firebase.firestore.Query
 
@@ -37,36 +38,51 @@ fun RiwayatScreen(navController: NavController) {
     val auth = FirebaseAuth.getInstance()
     val uid = auth.currentUser?.uid
 
-    var laporanList by remember { mutableStateOf<List<Map<String, Any>>>(emptyList()) }
-    var isLoading by remember { mutableStateOf(true) }
+    var laporanStaf by remember { mutableStateOf<List<Map<String, Any>>>(emptyList()) }
+    var isLoadingStaf by remember { mutableStateOf(true) }
     val context = LocalContext.current
     val akses = rememberAkses()
     val userRole = akses?.role ?: "warga"
 
-    // Listener real-time pada laporan yang boleh dibaca peran ini (warga: miliknya). Dilepas di onDispose.
+    // Warga: laporan miliknya lewat laporanPrivat (laporan tidak memuat pelaporId; warga tidak bisa query laporan).
+    val laporanSaya = rememberLaporanSaya(if (akses?.isWarga == true) uid else null)
+    LaunchedEffect(laporanSaya.error) {
+        laporanSaya.error?.let { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
+    }
+
+    // Staf: listener real-time pada laporan yang boleh dibaca perannya. Dilepas di onDispose.
     DisposableEffect(uid, akses) {
         val a = akses
-        val reg = if (uid != null && a != null) {
+        val reg = if (uid != null && a != null && a.isStaf) {
             queryLaporan(db, uid, a)
-                .orderBy("timestamp", Query.Direction.DESCENDING)
-                .addSnapshotListener { snapshot, error ->
+                ?.orderBy("timestamp", Query.Direction.DESCENDING)
+                ?.addSnapshotListener { snapshot, error ->
                     if (error != null) {
-                        isLoading = false
+                        isLoadingStaf = false
                         Toast.makeText(context, pesanError(error), Toast.LENGTH_SHORT).show()
                         return@addSnapshotListener
                     }
                     if (snapshot != null) {
-                        laporanList = snapshot.documents.mapNotNull { document ->
+                        laporanStaf = snapshot.documents.mapNotNull { document ->
                             document.data?.toMutableMap()?.apply { put("id", document.id) }
                         }
                     }
-                    isLoading = false
+                    isLoadingStaf = false
                 }
         } else {
-            if (uid == null) isLoading = false
+            if (uid == null) isLoadingStaf = false
             null
         }
         onDispose { reg?.remove() }
+    }
+
+    val isWarga = akses?.isWarga == true
+    val laporanList = if (isWarga) laporanSaya.daftar ?: emptyList() else laporanStaf
+    val isLoading = when {
+        uid == null -> false
+        akses == null -> true
+        isWarga -> laporanSaya.daftar == null
+        else -> isLoadingStaf
     }
 
     Scaffold(

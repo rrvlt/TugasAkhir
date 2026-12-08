@@ -15,7 +15,7 @@ Status: ⬜ belum · 🟨 sedang dikerjakan · ✅ selesai · ❓ perlu keputusa
 | 6 | Tipe data timestamp dokumen ↔ DB | Basis data | Bab 4.1.2, Tabel 4.2–4.4 | model data, Cloud Functions | ⬜ |
 | 7 | Verifikator pendaftaran, penunjukan petugas, riwayat ⚠️ | Aplikasi | Bab 1.4, 3.6.1, 3.7, 3.8, 4.2 | halaman admin, register, detail laporan, riwayat | ⬜ (arah sudah diputuskan) |
 | 8 | Self-assignment → **diganti penunjukan** | Aplikasi | Bab 1.4, 1.5.2, 2.1, 3.4, 3.5, 3.6.1, 3.7.2–3.7.5, 3.8.4–3.8.5, 4.1.2, U07–U08 | detail laporan, antrean, rules, Cloud Functions | 🟨 (klaim dihapus, tunjuk sederhana via transaksi klien; sisa di Prompt 4) |
-| 9 | RBAC + privilege escalation | Aplikasi | Bab 2.2.3, 4.1.3 (Tabel 4.5), 5.1 poin 2, 5.2 poin 5 | `firestore.rules`, `storage.rules`, Cloud Functions, `tests/` | 🟨 (inti selesai; h → Prompt 2, j/l → Prompt 5) |
+| 9 | RBAC + privilege escalation | Aplikasi | Bab 2.2.3, 4.1.3 (Tabel 4.5), 5.1 poin 2, 5.2 poin 5 | `firestore.rules`, `storage.rules`, Cloud Functions, `tests/` | 🟨 (inti selesai, h anonim penuh selesai di Prompt 2; j/l → Prompt 5) |
 | 10 | Ganti nama aplikasi → **SIPADU** | Aplikasi | Seluruh dokumen, poster, slide | `app_name`, TopAppBar, ikon, teks notifikasi (paket tetap) | ⬜ |
 
 ## Keputusan Volt (8 Des 2026)
@@ -374,32 +374,51 @@ Status `Menunggu ACC Tugas` **dihapus** (5 status → 4 status). `approvedPengaw
 - [x] **Custom claims** `role`, `rw`, `rt`, `statusAkun`, `aktif` disalin Cloud Function `syncClaims` dari `users/{uid}`; rules membaca
       `request.auth.token`. Akun `aktif == false` ditolak untuk semua tulis; warga `statusAkun != 'aktif'` tidak bisa membuat laporan/komentar.
 - [ ] Perubahan role dan pembuatan akun lewat Cloud Function callable yang memeriksa `token.role == 'admin'` → **Prompt 5** (klien sudah tidak bisa).
-- [x] `laporan` create: warga aktif, `pelaporId == auth.uid`, `status == 'Menunggu'`, tanpa field penugasan, `imageUrl` kosong,
-      `rw`/`rt` sama dengan claims, `namaPelapor` = nama di users (atau `"Anonim"` bila anonim).
+- [x] `laporan` create: ~~warga aktif, `pelaporId == auth.uid`, ... dari klien~~ → sejak Prompt 2 **create dari klien ditolak**; laporan dibuat
+      Cloud Function callable `createLaporan` (warga aktif, `status = Menunggu`, `rw`/`rt` dari claims, nama dari users atau `"Anonim"`).
 - [x] `laporan` update: satu blok per transisi (pelapor isi `imageUrl` sekali; tunjuk; kirim hasil; setujui; tolak), field yang berubah dibatasi.
       Pelapor tidak bisa mengubah status/penugasan/rw/rt. Delete dilarang.
 - [x] Penunjukan dan verifikasi: `admin` semua RW; `pengawas` hanya `resource.data.rw == token.rw`. Ketua RT yang ditunjuk harus
       `role == petugas`, aktif, `rw` sama dengan laporan, dan `assignedPetugasNama` sesuai profilnya (dicek rules dengan `get()`).
       Tes: RT 01 di RW 02 tidak bisa ditunjuk RW 01 ✔.
-- [x] `laporan` read: warga = miliknya; petugas = yang ditugaskan; pengawas = `rw` sama; admin = semua. Query di Home/Riwayat/Daftar disesuaikan.
+- [x] `laporan` read: warga = miliknya (sejak Prompt 2 dicek lewat `laporanPrivat`, hanya per dokumen; list ditolak); petugas = yang ditugaskan; pengawas = `rw` sama; admin = semua. Query di Home/Riwayat/Daftar disesuaikan.
 - [x] NIK: `users/{uid}/private/{doc}` read pemilik/admin, write ditolak untuk klien; `nikIndex` deny all.
 - [ ] Validasi `nik.matches('^[0-9]{16}$')` di Cloud Function `registerWarga` → **Prompt 5**.
-- [x] `komentar` create: `uidPengirim == auth.uid`, `role == token.role`, `namaPengirim == users.nama`, pengirim boleh membaca laporan induk;
-      `onNewComment` kini mengambil role/nama dari `users`, bukan dari komentar.
+- [x] `komentar` create: sejak Prompt 2 **create dari klien ditolak**; komentar dibuat callable `kirimKomentar` (identitas dari claims + users,
+      pengirim harus boleh membaca laporan induk). `onNewComment` mengambil UID pengirim dari `komentarPrivat` dan role dari `users`.
 - [x] `users` read: pemilik; pengawas untuk akun di RW-nya (warga dan petugas, dibutuhkan untuk dialog Tunjuk); admin semua.
       Nama petugas disalin ke laporan (`assignedPetugasNama`) agar warga tidak perlu membaca profil petugas.
-- [ ] Anonim di database (`laporanPrivat`) → **Prompt 2**. Sementara: laporan anonim baru tidak lagi menyimpan nama asli, dan warga lain
-      tidak bisa membaca laporan orang lain; RT/RW/Lurah masih bisa membaca `pelaporId`.
+- [x] **Anonim di database (Prompt 2, branch `revisi/2-anonim`).** Celah h tertutup:
+      - `laporan/{id}` tidak lagi memuat `pelaporId` (semua laporan, bukan hanya anonim). Identitas pelapor di `laporanPrivat/{id}`
+        `{pelaporId, createdAt}`: read **hanya pelapor sendiri** (Lurah pun tidak), write hanya Admin SDK.
+      - Komentar: UID pengirim di `laporan/{id}/komentarPrivat/{kid}` (read hanya pengirimnya). Komentar pelapor pada laporan anonim tampil
+        `"Pelapor (Anonim)"` tanpa `uidPengirim` dan foto; field `isPelapor` untuk lencana "PELAPOR".
+      - Warga membaca laporannya lewat query `laporanPrivat where pelaporId == uid` lalu `get` per dokumen (`util/LaporanSaya.kt`);
+        query ke koleksi `laporan` oleh warga ditolak rules.
+      - `onStatusUpdate`/`onNewComment` membaca pelapor dari `laporanPrivat` (Admin SDK), jadi pelapor anonim tetap menerima notifikasi.
+      - Storage: unggah/baca `laporan/{id}/foto.jpg` oleh pelapor dicek lewat `firestore.get(laporanPrivat/{id})`.
+      - **Batasan yang diakui:** `rw`/`rt` tetap tersimpan di laporan anonim (perlu untuk wilayah dan penunjukan RT), sehingga di RT kecil
+        identitas masih bisa diduga dari isi laporan. Isi judul/deskripsi/foto juga bisa mengungkap pelapor; ini tanggung jawab pelapor.
+      - `riwayatStatus` (Prompt 6) **tidak boleh** mencatat UID pelapor: perubahan oleh pelapor dicatat `olehRole: "warga"` tanpa `olehUid`.
 - [x] `storage.rules`: foto laporan `laporan/{id}/foto.jpg` hanya pelapor saat Menunggu; bukti `laporan/{id}/penyelesaian/*` hanya RT yang
       ditunjuk saat Diproses; `profile_pics/{uid}.jpg` hanya pemilik; maks 5 MB, `image/*`; path lama hanya-baca.
 - [x] **Uji rules** (`tests/`, `npm run test:rules`): 101 tes, termasuk tes positif tiap peran. Pada rules lama **66 gagal**
       (semua tes celah a–h, m, n, o, dan Storage); pada rules baru **98 lolos, 3 todo** (bagian h/j/l yang menunggu Prompt 2/5).
       `npm run test:functions`: 4 tes (syncClaims, komentar ber-role palsu, notifikasi per wilayah, alur end-to-end) lolos.
+- [x] **Uji Prompt 2:** `npm run test:rules` **108 lolos, 2 todo** (j, l); tes h kini nyata: RT/RW/Lurah/warga lain gagal membaca
+      `laporanPrivat` dan `komentarPrivat` laporan anonim, dokumen laporan/komentar anonim yang dibaca RW/Lurah tidak memuat UID pelapor,
+      warga tidak bisa list `laporan`, klien tidak bisa membuat `laporan`/`komentar`/`laporanPrivat`. Pada rules Prompt 1, 8 tes baru gagal.
+      `npm run test:functions` **18 lolos**: `createLaporan` (anonim tanpa UID, rw/rt dari claims, warga menunggu/staf/input salah ditolak),
+      `kirimKomentar` (komentar pelapor anonim tanpa UID, warga lain/RW lain/RT tak ditugaskan ditolak), notifikasi ke pelapor anonim,
+      end-to-end laporan anonim, dan skrip migrasi.
 
-**Belum (dikerjakan prompt berikutnya):** callable admin + tes j (Prompt 5), validasi NIK + tes l (Prompt 5), `laporanPrivat` + tes h (Prompt 2),
-alasan penolakan dan riwayat (Prompt 4/6), penunjukan lewat Cloud Function + ganti petugas (Prompt 4).
+**Belum (dikerjakan prompt berikutnya):** callable admin + tes j (Prompt 5), validasi NIK + tes l (Prompt 5), alasan penolakan dan riwayat (Prompt 4/6), penunjukan lewat Cloud Function + ganti petugas (Prompt 4).
 **Migrasi data lama sebelum deploy:** akun lama tanpa `rw`/`rt`/`statusAkun`/`aktif` dan laporan tanpa `rw`/`rt` tidak lolos rules baru
 (akun dianggap tanpa wilayah, laporan tidak terbaca RW). Perlu skrip migrasi atau hapus data uji di project asli (tanya Volt dulu).
+Untuk laporan: `tests/scripts/migrasi-laporan-privat.js` (Prompt 2) memindahkan `pelaporId` ke `laporanPrivat`, mengisi `rw`/`rt` dari profil
+pelapor, mengubah `namaPelapor` laporan anonim lama menjadi `"Anonim"`, memindahkan UID komentar ke `komentarPrivat`, dan menganonimkan
+komentar pelapor di laporan anonim. Default dry-run, terkunci ke emulator, idempoten; sudah diuji di emulator, **belum dijalankan ke project asli**.
+Akun lama (users tanpa `rw`/`statusAkun`) belum dimigrasi skrip ini.
 Deploy pertama `storage.rules` meminta izin IAM untuk rules lintas layanan (`firestore.get`).
 
 **Langkah dokumen:**
@@ -411,6 +430,17 @@ Deploy pertama `storage.rules` meminta izin IAM untuk rules lintas layanan (`fir
 - [ ] Bab 3.8 / 4.1.4: form Daftar kini memiliki pilihan RW dan RT; tombol "Ambil Tugas"/"Setujui Penugasan" diganti "Tunjuk Ketua RT".
 - [ ] Bab 4.2: tambah skenario keamanan (akses langsung) dengan hasil dari `tests/rules`; U07/U08 berubah (lihat poin 8).
 - [ ] Bab 2.2.3 / 4.1.3: jelaskan custom claims (peran disimpan di token, diset server) dan Storage Rules.
+- [ ] **Anonim penuh (Prompt 2), tulis ulang:**
+  - Bab 1.4 poin 3 (pelaporan anonim): identitas pelapor disimpan terpisah di `laporanPrivat` yang hanya terbaca pelapor; petugas, Ketua RW,
+    dan Lurah tidak dapat mengetahui pelapor laporan anonim, termasuk lewat akses langsung ke database. Bukan lagi "nama disembunyikan di antarmuka".
+  - Bab 1.5.1 tujuan 4 (bila memakai kalimat "`pelaporId` tetap dicatat"): ganti "dicatat di koleksi terpisah yang hanya terbaca pelapor dan sistem".
+  - Bab 4.1.2: tambah tabel `laporanPrivat` (`pelaporId`, `createdAt`) dan `komentarPrivat` (`uidPengirim`, `createdAt`); hapus `pelaporId`
+    dari Tabel `laporan`; tambah `komentar.isPelapor`; `komentar.uidPengirim` tidak ada pada komentar pelapor anonim. ERD (poin 5) menyesuaikan.
+  - Bab 4.1.3: aturan `laporanPrivat`/`komentarPrivat`; create `laporan`/`komentar` hanya lewat Cloud Function callable `createLaporan`/`kirimKomentar`.
+  - Bab 3.7 (diagram aktivitas/sequence kirim laporan dan komentar): klien memanggil Cloud Function, bukan menulis Firestore langsung.
+  - Bab 5.1 poin 4 (kesimpulan anonim) dan 5.2 poin 5 (saran): anonimitas kini ditegakkan di database; sisa keterbatasan = `rw`/`rt` tetap tersimpan
+    dan isi laporan dapat mengungkap identitas.
+  - Bab 4.2: skenario uji baru "Ketua RW/Lurah tidak dapat mengetahui pelapor laporan anonim" (hasil dari `tests/`).
 
 **Cek kode (8 Des 2026):** `firestore.rules` (41 baris) **sama** dengan Tabel 4.5; semua celah a–i terkonfirmasi.
 - a/b: `match /users/{userId}`: `allow write: if request.auth.uid == userId` tanpa batas field → warga bisa `set`/`update` `role` sendiri.

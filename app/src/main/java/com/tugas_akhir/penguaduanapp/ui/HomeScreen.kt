@@ -29,6 +29,7 @@ import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.PropertyName
 import com.google.firebase.Timestamp
 import com.tugas_akhir.penguaduanapp.util.queryLaporan
+import com.tugas_akhir.penguaduanapp.util.rememberLaporanSaya
 import com.tugas_akhir.penguaduanapp.util.rememberAkses
 import java.text.SimpleDateFormat
 import java.util.*
@@ -67,11 +68,21 @@ fun HomeScreen(rootNavController: NavController) {
         }
     }
 
-    // Statistik real-time, hanya dari laporan yang boleh dibaca peran ini (lihat queryLaporan).
+    // Statistik warga: hanya laporannya sendiri (lewat laporanPrivat, karena laporan tidak memuat pelaporId).
+    val laporanSaya = rememberLaporanSaya(if (akses?.isWarga == true) uid else null)
+    LaunchedEffect(laporanSaya.daftar, akses) {
+        val daftar = laporanSaya.daftar
+        if (akses?.isWarga == true && daftar != null) {
+            totalLaporan = daftar.size
+            laporanSelesai = daftar.count { it["status"] == "Selesai" }
+        }
+    }
+
+    // Statistik staf real-time, hanya dari laporan yang boleh dibaca peran ini (lihat queryLaporan).
     DisposableEffect(uid, akses) {
         val a = akses
-        val reg = if (uid != null && a != null && a.siap) {
-            queryLaporan(db, uid, a).addSnapshotListener { snapshot, error ->
+        val reg = if (uid != null && a != null && a.siap && a.isStaf) {
+            queryLaporan(db, uid, a)?.addSnapshotListener { snapshot, error ->
                 if (error != null) {
                     Log.w("Home", "Statistik tidak dapat dimuat", error)
                     return@addSnapshotListener

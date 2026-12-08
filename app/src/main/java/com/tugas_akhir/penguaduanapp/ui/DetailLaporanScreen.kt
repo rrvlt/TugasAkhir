@@ -33,6 +33,8 @@ import coil.compose.AsyncImage
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.functions.FirebaseFunctions
+import com.tugas_akhir.penguaduanapp.REGION_FUNCTIONS
 import com.google.firebase.firestore.Query
 import com.google.firebase.storage.FirebaseStorage
 import com.google.firebase.storage.StorageMetadata
@@ -56,7 +58,6 @@ fun DetailLaporanScreen(navController: NavController, laporanId: String) {
     var laporan by remember { mutableStateOf<Map<String, Any>?>(null) }
     var pesanGagalMuat by remember { mutableStateOf<String?>(null) }
     var userNama by remember { mutableStateOf("") }
-    var currentUserProfilePic by remember { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(true) }
 
     // State Form Penyelesaian
@@ -86,7 +87,6 @@ fun DetailLaporanScreen(navController: NavController, laporanId: String) {
             db.collection("users").document(currentUid).get()
                 .addOnSuccessListener { doc ->
                     userNama = doc.getString("nama") ?: ""
-                    currentUserProfilePic = doc.getString("profilePicUrl") ?: ""
                 }
         }
     }
@@ -225,23 +225,19 @@ fun DetailLaporanScreen(navController: NavController, laporanId: String) {
                         IconButton(
                             enabled = bisaKomentar,
                             onClick = {
-                                val a = akses ?: return@IconButton
-                                if (inputKomentarText.isNotBlank()) {
-                                    // Identitas pengirim dari akun yang masuk (role dari claims); rules memverifikasinya.
-                                    val commentData = hashMapOf(
-                                        "namaPengirim" to userNama,
-                                        "role" to a.role,
-                                        "teks" to inputKomentarText.trim(),
-                                        "timestamp" to System.currentTimeMillis(),
-                                        "fotoProfil" to currentUserProfilePic,
-                                        "uidPengirim" to currentUid
-                                    )
-                                    db.collection("laporan").document(laporanId)
-                                        .collection("komentar").add(commentData)
+                                if (akses == null) return@IconButton
+                                val teks = inputKomentarText.trim()
+                                if (teks.isNotEmpty()) {
+                                    // Komentar dibuat Cloud Function kirimKomentar: identitas pengirim dari akun di server,
+                                    // UID ke komentarPrivat; komentar pelapor laporan anonim tampil "Pelapor (Anonim)".
+                                    inputKomentarText = ""
+                                    FirebaseFunctions.getInstance(REGION_FUNCTIONS)
+                                        .getHttpsCallable("kirimKomentar")
+                                        .call(hashMapOf("laporanId" to laporanId, "teks" to teks))
                                         .addOnFailureListener { e ->
+                                            inputKomentarText = teks
                                             Toast.makeText(context, pesanError(e), Toast.LENGTH_SHORT).show()
                                         }
-                                    inputKomentarText = ""
                                 }
                             },
                             colors = IconButtonDefaults.iconButtonColors(
@@ -675,6 +671,7 @@ fun CommentItem(comment: Map<String, Any>) {
     val role = comment["role"] as? String ?: "warga"
     val teks = comment["teks"] as? String ?: ""
     val fotoProfil = comment["fotoProfil"] as? String ?: ""
+    val isPelapor = comment["isPelapor"] == true
 
     Row(
         modifier = Modifier
@@ -727,7 +724,7 @@ fun CommentItem(comment: Map<String, Any>) {
                     shape = RoundedCornerShape(4.dp)
                 ) {
                     Text(
-                        text = role.uppercase(),
+                        text = if (isPelapor) "PELAPOR" else role.uppercase(),
                         modifier = Modifier.padding(horizontal = 4.dp),
                         fontSize = 10.sp,
                         color = Color.White,

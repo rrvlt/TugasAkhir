@@ -1,27 +1,45 @@
 {
   "indexes": [
     {
-      "collectionGroup": "laporan",
+      "collectionGroup": "laporanPrivat",
       "queryScope": "COLLECTION",
       "fields": [
-        {"fieldPath": "pelaporId", "order": "ASCENDING"},
-        {"fieldPath": "timestamp", "order": "DESCENDING"}
+        {
+          "fieldPath": "pelaporId",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "createdAt",
+          "order": "DESCENDING"
+        }
       ]
     },
     {
       "collectionGroup": "laporan",
       "queryScope": "COLLECTION",
       "fields": [
-        {"fieldPath": "assignedPetugasId", "order": "ASCENDING"},
-        {"fieldPath": "timestamp", "order": "DESCENDING"}
+        {
+          "fieldPath": "assignedPetugasId",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "timestamp",
+          "order": "DESCENDING"
+        }
       ]
     },
     {
       "collectionGroup": "laporan",
       "queryScope": "COLLECTION",
       "fields": [
-        {"fieldPath": "rw", "order": "ASCENDING"},
-        {"fieldPath": "timestamp", "order": "DESCENDING"}
+        {
+          "fieldPath": "rw",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "timestamp",
+          "order": "DESCENDING"
+        }
       ]
     }
   ],

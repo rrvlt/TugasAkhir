@@ -17,28 +17,32 @@ service firebase.storage {
     function laporan(id) {
       return firestore.get(/databases/(default)/documents/laporan/$(id)).data;
     }
+    // Identitas pelapor hanya di laporanPrivat.
+    function isPelapor(id) {
+      return firestore.get(/databases/(default)/documents/laporanPrivat/$(id)).data.pelaporId == request.auth.uid;
+    }
     // Sama dengan canReadLaporan di firestore.rules.
-    function bolehBacaLaporan(d) {
+    function bolehBacaLaporan(id, d) {
       return aktif() && (
         role() == 'admin'
         || (role() == 'pengawas' && tok().get('rw', '') == d.rw)
         || (role() == 'petugas' && d.get('assignedPetugasId', '') == request.auth.uid)
-        || (role() == 'warga' && d.pelaporId == request.auth.uid));
+        || (role() == 'warga' && isPelapor(id)));
     }
 
     // Foto laporan: diunggah pelapor saat membuat laporan (status Menunggu, imageUrl belum diisi).
     match /laporan/{laporanId}/foto.jpg {
-      allow read: if bolehBacaLaporan(laporan(laporanId));
+      allow read: if bolehBacaLaporan(laporanId, laporan(laporanId));
       allow write: if aktif() && role() == 'warga' && tok().get('statusAkun', '') == 'aktif'
         && gambarValid()
-        && laporan(laporanId).pelaporId == request.auth.uid
+        && isPelapor(laporanId)
         && laporan(laporanId).status == 'Menunggu'
         && laporan(laporanId).imageUrl == '';
     }
 
     // Foto bukti penyelesaian: hanya Ketua RT yang ditunjuk, selama laporan Diproses.
     match /laporan/{laporanId}/penyelesaian/{file} {
-      allow read: if bolehBacaLaporan(laporan(laporanId));
+      allow read: if bolehBacaLaporan(laporanId, laporan(laporanId));
       allow write: if aktif() && role() == 'petugas'
         && gambarValid()
         && laporan(laporanId).get('assignedPetugasId', '') == request.auth.uid

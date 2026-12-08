@@ -27,6 +27,8 @@ import androidx.navigation.compose.rememberNavController
 import coil.compose.AsyncImage
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.functions.FirebaseFunctions
+import com.tugas_akhir.penguaduanapp.REGION_FUNCTIONS
 import com.google.firebase.storage.FirebaseStorage
 import com.google.firebase.storage.StorageMetadata
 import com.tugas_akhir.penguaduanapp.util.Akses
@@ -215,7 +217,7 @@ fun PengaduanScreen(navController: NavController) {
                             Toast.makeText(context, "Judul dan Deskripsi wajib diisi!", Toast.LENGTH_SHORT).show()
                             return@Button
                         }
-                        val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return@Button
+                        if (FirebaseAuth.getInstance().currentUser == null) return@Button
                         isLoading = true
                         val db = FirebaseFirestore.getInstance()
 
@@ -225,53 +227,42 @@ fun PengaduanScreen(navController: NavController) {
                             navController.popBackStack()
                         }
 
-                        db.collection("users").document(uid).get()
-                            .addOnSuccessListener { profil ->
-                                // Laporan anonim tidak menyimpan nama asli. rw/rt dari claims (divalidasi rules).
-                                val ref = db.collection("laporan").document()
-                                val laporanData = hashMapOf(
-                                    "judul" to judul.trim(),
-                                    "deskripsi" to deskripsi.trim(),
-                                    "pelaporId" to uid,
-                                    "status" to "Menunggu",
-                                    "timestamp" to System.currentTimeMillis(),
-                                    "isAnonim" to isAnonim,
-                                    "namaPelapor" to if (isAnonim) "Anonim" else (profil.getString("nama") ?: ""),
-                                    "imageUrl" to "",
-                                    "rw" to a.rw,
-                                    "rt" to a.rt
-                                )
-                                ref.set(laporanData)
-                                    .addOnSuccessListener {
-                                        val uri = imageUri
-                                        if (uri == null) {
-                                            selesai("Laporan terkirim (Tanpa Foto)!")
-                                            return@addOnSuccessListener
-                                        }
-                                        // Foto disimpan per laporan, path tanpa UID pelapor.
-                                        val fotoRef = FirebaseStorage.getInstance().reference.child("laporan/${ref.id}/foto.jpg")
-                                        val meta = StorageMetadata.Builder()
-                                            .setContentType(context.contentResolver.getType(uri) ?: "image/jpeg")
-                                            .build()
-                                        fotoRef.putFile(uri, meta)
-                                            .continueWithTask { task ->
-                                                if (!task.isSuccessful) throw task.exception!!
-                                                fotoRef.downloadUrl
-                                            }
-                                            .addOnSuccessListener { url ->
-                                                ref.update("imageUrl", url.toString())
-                                                    .addOnSuccessListener { selesai("Laporan terkirim!") }
-                                                    .addOnFailureListener { e ->
-                                                        selesai("Laporan terkirim, tetapi foto gagal disimpan. ${pesanError(e)}")
-                                                    }
-                                            }
+                        // Laporan dibuat Cloud Function createLaporan: identitas pelapor hanya ke laporanPrivat,
+                        // dokumen laporan tanpa pelaporId; rw/rt dan nama diambil server dari akun.
+                        val input = hashMapOf(
+                            "judul" to judul.trim(),
+                            "deskripsi" to deskripsi.trim(),
+                            "isAnonim" to isAnonim
+                        )
+                        FirebaseFunctions.getInstance(REGION_FUNCTIONS)
+                            .getHttpsCallable("createLaporan")
+                            .call(input)
+                            .addOnSuccessListener { hasil ->
+                                val laporanId = (hasil.getData() as? Map<*, *>)?.get("laporanId") as? String
+                                val uri = imageUri
+                                if (laporanId == null || uri == null) {
+                                    selesai("Laporan terkirim (Tanpa Foto)!")
+                                    return@addOnSuccessListener
+                                }
+                                // Foto disimpan per laporan, path tanpa UID pelapor.
+                                val fotoRef = FirebaseStorage.getInstance().reference.child("laporan/$laporanId/foto.jpg")
+                                val meta = StorageMetadata.Builder()
+                                    .setContentType(context.contentResolver.getType(uri) ?: "image/jpeg")
+                                    .build()
+                                fotoRef.putFile(uri, meta)
+                                    .continueWithTask { task ->
+                                        if (!task.isSuccessful) throw task.exception!!
+                                        fotoRef.downloadUrl
+                                    }
+                                    .addOnSuccessListener { url ->
+                                        db.collection("laporan").document(laporanId).update("imageUrl", url.toString())
+                                            .addOnSuccessListener { selesai("Laporan terkirim!") }
                                             .addOnFailureListener { e ->
-                                                selesai("Laporan terkirim tanpa foto. ${pesanError(e)}")
+                                                selesai("Laporan terkirim, tetapi foto gagal disimpan. ${pesanError(e)}")
                                             }
                                     }
                                     .addOnFailureListener { e ->
-                                        isLoading = false
-                                        Toast.makeText(context, pesanError(e), Toast.LENGTH_SHORT).show()
+                                        selesai("Laporan terkirim tanpa foto. ${pesanError(e)}")
                                     }
                             }
                             .addOnFailureListener { e ->

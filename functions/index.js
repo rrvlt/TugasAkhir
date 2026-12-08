@@ -65,6 +65,131 @@ async function pengelolaWilayah(rw) {
   return uids;
 }
 
+const {HttpsError} = functions.https;
+
+// Pelapor laporan, dari laporanPrivat (identitas tidak disimpan di dokumen laporan).
+async function pelaporDari(laporanId) {
+  const snap = await db().collection("laporanPrivat").doc(laporanId).get();
+  return snap.exists ? snap.data().pelaporId : null;
+}
+
+// Sama dengan canReadLaporan di firestore.rules.
+async function bolehBacaLaporan(token, uid, laporanId, lap) {
+  if (token.aktif !== true) return false;
+  if (token.role === "admin") return true;
+  if (token.role === "pengawas") return !!token.rw && token.rw === lap.rw;
+  if (token.role === "petugas") return lap.assignedPetugasId === uid;
+  if (token.role === "warga") return (await pelaporDari(laporanId)) === uid;
+  return false;
+}
+
+function teksWajib(nilai, maks, label) {
+  const t = typeof nilai === "string" ? nilai.trim() : "";
+  if (!t) throw new HttpsError("invalid-argument", `${label} wajib diisi.`);
+  if (t.length > maks) throw new HttpsError("invalid-argument", `${label} maksimal ${maks} karakter.`);
+  return t;
+}
+
+function wajibMasuk(context) {
+  if (!context.auth) throw new HttpsError("unauthenticated", "Silakan masuk terlebih dahulu.");
+  return {uid: context.auth.uid, token: context.auth.token || {}};
+}
+
+/**
+ * Membuat laporan. Identitas pelapor hanya ditulis ke laporanPrivat/{id} (terbaca pelapor sendiri);
+ * dokumen laporan/{id} tidak memuat UID pelapor. rw/rt diambil dari custom claims, bukan dari klien.
+ */
+exports.createLaporan = functions.region(REGION).https.onCall(async (data, context) => {
+  const {uid, token} = wajibMasuk(context);
+  if (token.role !== "warga") {
+    throw new HttpsError("permission-denied", "Hanya warga yang dapat membuat laporan.");
+  }
+  if (token.aktif !== true || token.statusAkun !== "aktif") {
+    throw new HttpsError("failed-precondition", "Akun Anda belum diverifikasi Ketua RW.");
+  }
+  if (!token.rw || !token.rt) {
+    throw new HttpsError("failed-precondition", "Data RW/RT akun Anda belum lengkap.");
+  }
+  const judul = teksWajib(data && data.judul, 150, "Judul");
+  const deskripsi = teksWajib(data && data.deskripsi, 5000, "Deskripsi");
+  if (typeof (data && data.isAnonim) !== "boolean") {
+    throw new HttpsError("invalid-argument", "Pilihan anonim tidak valid.");
+  }
+  const isAnonim = data.isAnonim;
+
+  const profil = await db().collection("users").doc(uid).get();
+  const nama = (profil.exists && profil.data().nama) || "Warga";
+
+  const ref = db().collection("laporan").doc();
+  const batch = db().batch();
+  batch.set(ref, {
+    judul: judul,
+    deskripsi: deskripsi,
+    status: "Menunggu",
+    timestamp: Date.now(),
+    isAnonim: isAnonim,
+    namaPelapor: isAnonim ? "Anonim" : nama,
+    imageUrl: "",
+    rw: token.rw,
+    rt: token.rt,
+  });
+  batch.set(db().collection("laporanPrivat").doc(ref.id), {
+    pelaporId: uid,
+    createdAt: FieldValue.serverTimestamp(),
+  });
+  await batch.commit();
+  return {laporanId: ref.id};
+});
+
+/**
+ * Mengirim komentar. Identitas pengirim dari akun (claims + users), UID disimpan di komentarPrivat/{id}.
+ * Komentar pelapor laporan anonim tampil sebagai "Pelapor (Anonim)" tanpa UID dan foto di dokumen publik.
+ */
+exports.kirimKomentar = functions.region(REGION).https.onCall(async (data, context) => {
+  const {uid, token} = wajibMasuk(context);
+  const bisaTulis = token.aktif === true && (token.role !== "warga" || token.statusAkun === "aktif");
+  if (!bisaTulis) {
+    throw new HttpsError("failed-precondition", "Akun Anda belum dapat berkomentar.");
+  }
+  const laporanId = typeof (data && data.laporanId) === "string" ? data.laporanId : "";
+  if (!laporanId) throw new HttpsError("invalid-argument", "Laporan tidak valid.");
+  const teks = teksWajib(data.teks, 1000, "Komentar");
+
+  const laporanRef = db().collection("laporan").doc(laporanId);
+  const lapSnap = await laporanRef.get();
+  if (!lapSnap.exists) throw new HttpsError("not-found", "Laporan tidak ditemukan.");
+  const lap = lapSnap.data();
+  if (!(await bolehBacaLaporan(token, uid, laporanId, lap))) {
+    throw new HttpsError("permission-denied", "Anda tidak memiliki akses ke laporan ini.");
+  }
+
+  const profil = await db().collection("users").doc(uid).get();
+  const p = profil.exists ? profil.data() : {};
+  // Warga yang lolos cek di atas pasti pelapor laporan ini.
+  const isPelapor = token.role === "warga";
+  const anonim = isPelapor && lap.isAnonim === true;
+
+  const publik = {
+    namaPengirim: anonim ? "Pelapor (Anonim)" : (p.nama || "Pengguna"),
+    role: token.role,
+    teks: teks,
+    timestamp: Date.now(),
+    fotoProfil: anonim ? "" : (p.profilePicUrl || ""),
+    isPelapor: isPelapor,
+  };
+  if (!anonim) publik.uidPengirim = uid;
+
+  const ref = laporanRef.collection("komentar").doc();
+  const batch = db().batch();
+  batch.set(ref, publik);
+  batch.set(laporanRef.collection("komentarPrivat").doc(ref.id), {
+    uidPengirim: uid,
+    createdAt: FieldValue.serverTimestamp(),
+  });
+  await batch.commit();
+  return {komentarId: ref.id};
+});
+
 /**
  * Menyalin field kewenangan users/{uid} ke custom claims Firebase Auth.
  * Security Rules membaca claims ini (request.auth.token), bukan dokumen users.
@@ -100,30 +225,33 @@ exports.syncClaims = functions.region(REGION).firestore
 
 /**
  * Trigger: komentar baru.
- * Peran dan nama pengirim diambil dari users/{uidPengirim}, BUKAN dari isi komentar kiriman klien.
+ * UID pengirim dari komentarPrivat (ditulis kirimKomentar); peran dari users/{uid}, bukan dari isi komentar.
+ * Pelapor dari laporanPrivat. Nama di notifikasi = nama publik komentar ("Pelapor (Anonim)" bila anonim).
  */
 exports.onNewComment = functions.region(REGION).firestore
     .document("laporan/{laporanId}/komentar/{komentarId}")
     .onCreate(async (snapshot, context) => {
-      const laporanId = context.params.laporanId;
+      const {laporanId, komentarId} = context.params;
       const commentData = snapshot.data();
-      const uidPengirim = commentData.uidPengirim;
+
+      const privat = await db().collection("laporan").doc(laporanId)
+          .collection("komentarPrivat").doc(komentarId).get();
+      const uidPengirim = privat.exists ? privat.data().uidPengirim : commentData.uidPengirim;
       if (!uidPengirim) return null;
 
       const pengirimDoc = await db().collection("users").doc(uidPengirim).get();
       if (!pengirimDoc.exists) return null;
-      const pengirim = pengirimDoc.data();
-      const role = pengirim.role;
-      const nama = pengirim.nama || "Seseorang";
+      const role = pengirimDoc.data().role;
       if (commentData.role !== role) {
-        console.warn("Komentar dengan role tidak sesuai profil diabaikan rolenya:", laporanId, context.params.komentarId);
+        console.warn("Komentar dengan role tidak sesuai profil diabaikan rolenya:", laporanId, komentarId);
       }
 
       const laporanDoc = await db().collection("laporan").doc(laporanId).get();
       if (!laporanDoc.exists) return null;
       const laporanData = laporanDoc.data();
-      const pelaporId = laporanData.pelaporId;
+      const pelaporId = await pelaporDari(laporanId);
 
+      const nama = commentData.namaPengirim || "Seseorang";
       const teks = commentData.teks || "mengirim komentar baru";
       const bodyText = `${nama}: "${teks}"`;
 
@@ -147,7 +275,7 @@ exports.onNewComment = functions.region(REGION).firestore
 
 /**
  * Trigger: perubahan status laporan.
- * Penerima: pelapor, Ketua RW wilayah laporan, Lurah, dan Ketua RT yang ditunjuk.
+ * Penerima: pelapor (dari laporanPrivat), Ketua RW wilayah laporan, Lurah, dan Ketua RT yang ditunjuk.
  */
 exports.onStatusUpdate = functions.region(REGION).firestore
     .document("laporan/{laporanId}")
@@ -168,7 +296,8 @@ exports.onStatusUpdate = functions.region(REGION).firestore
         console.error("Gagal mengambil data pengelola wilayah:", error);
         target = new Set();
       }
-      if (newData.pelaporId) target.add(newData.pelaporId);
+      const pelaporId = await pelaporDari(laporanId);
+      if (pelaporId) target.add(pelaporId);
       if (newData.assignedPetugasId) target.add(newData.assignedPetugasId);
 
       return kirimNotifikasi(target, titleStatus, bodyStatus, laporanId);

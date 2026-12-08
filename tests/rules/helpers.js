@@ -33,18 +33,21 @@ const base = (o) => ({
 
 // Laporan uji
 const LAPORAN = {
-  L1: base({pelaporId: "wargaA", namaPelapor: "Warga A", isAnonim: false, status: "Menunggu", rw: "01", rt: "01"}),
-  LAnon: base({pelaporId: "wargaA", namaPelapor: "Anonim", isAnonim: true, status: "Menunggu", rw: "01", rt: "01"}),
-  LProses: base({pelaporId: "wargaB", namaPelapor: "Warga B", isAnonim: false, status: "Diproses", rw: "01", rt: "02",
+  L1: base({namaPelapor: "Warga A", isAnonim: false, status: "Menunggu", rw: "01", rt: "01"}),
+  LAnon: base({namaPelapor: "Anonim", isAnonim: true, status: "Menunggu", rw: "01", rt: "01"}),
+  LProses: base({namaPelapor: "Warga B", isAnonim: false, status: "Diproses", rw: "01", rt: "02",
     assignedPetugasId: "rt0101", assignedPetugasNama: "Ketua RT 01/01", assignedBy: "rw01", assignedByRole: "pengawas"}),
-  LVerif: base({pelaporId: "wargaA", namaPelapor: "Warga A", isAnonim: false, status: "Menunggu Verifikasi",
+  LVerif: base({namaPelapor: "Warga A", isAnonim: false, status: "Menunggu Verifikasi",
     rw: "01", rt: "01", assignedPetugasId: "rt0101", assignedPetugasNama: "Ketua RT 01/01",
     assignedBy: "rw01", assignedByRole: "pengawas", fotoPenyelesaianUrl: "x", catatanPenyelesaian: "beres"}),
-  L2: base({pelaporId: "wargaC", namaPelapor: "Warga C", isAnonim: false, status: "Menunggu", rw: "02", rt: "01"}),
-  L2Verif: base({pelaporId: "wargaC", namaPelapor: "Warga C", isAnonim: false, status: "Menunggu Verifikasi",
+  L2: base({namaPelapor: "Warga C", isAnonim: false, status: "Menunggu", rw: "02", rt: "01"}),
+  L2Verif: base({namaPelapor: "Warga C", isAnonim: false, status: "Menunggu Verifikasi",
     rw: "02", rt: "01", assignedPetugasId: "rt0201", assignedPetugasNama: "Ketua RT 01/02",
     assignedBy: "rw02", assignedByRole: "pengawas"}),
 };
+
+// Identitas pelapor (laporanPrivat), tidak disimpan di dokumen laporan.
+const PELAPOR = {L1: "wargaA", LAnon: "wargaA", LProses: "wargaB", LVerif: "wargaA", L2: "wargaC", L2Verif: "wargaC"};
 
 let testEnv;
 
@@ -68,10 +71,19 @@ async function seed() {
     await setDoc(doc(db, "nikIndex", "3174000000000001"), {uid: "wargaA"});
     for (const [id, l] of Object.entries(LAPORAN)) {
       await setDoc(doc(db, "laporan", id), l);
+      await setDoc(doc(db, "laporanPrivat", id), {pelaporId: PELAPOR[id], createdAt: new Date()});
     }
     await setDoc(doc(db, "laporan", "L1", "komentar", "k1"), {
       uidPengirim: "wargaA", namaPengirim: "Warga A", role: "warga", teks: "Tolong", timestamp: 1765000000001,
+      isPelapor: true,
     });
+    await setDoc(doc(db, "laporan", "L1", "komentarPrivat", "k1"), {uidPengirim: "wargaA"});
+    // Komentar pelapor pada laporan anonim: tanpa UID di dokumen publik.
+    await setDoc(doc(db, "laporan", "LAnon", "komentar", "ka"), {
+      namaPengirim: "Pelapor (Anonim)", role: "warga", teks: "Mohon dicek", timestamp: 1765000000002,
+      fotoProfil: "", isPelapor: true,
+    });
+    await setDoc(doc(db, "laporan", "LAnon", "komentarPrivat", "ka"), {uidPengirim: "wargaA"});
   });
 }
 
@@ -88,4 +100,4 @@ function as(uid) {
 const db = (uid) => as(uid).firestore();
 const anon = () => testEnv.unauthenticatedContext().firestore();
 
-module.exports = {setup, seed, as, db, anon, USERS, LAPORAN, getEnv: () => testEnv};
+module.exports = {setup, seed, as, db, anon, USERS, LAPORAN, PELAPOR, getEnv: () => testEnv};

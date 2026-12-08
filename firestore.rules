@@ -23,14 +23,18 @@ service cloud.firestore {
     // Nomor RW/RT dua digit "01"–"12". RT selalu dipasangkan dengan RW.
     function nomorValid(x) { return x is string && x.matches('^(0[1-9]|1[0-2])$'); }
     function teksValid(x, maks) { return x is string && x.size() > 0 && x.size() <= maks; }
-    function namaUser(u) { return get(/databases/$(database)/documents/users/$(u)).data.nama; }
 
-    // Siapa boleh membaca laporan `d`.
-    function canReadLaporan(d) {
+    // Pelapor laporan `id`. Identitas hanya ada di laporanPrivat (anonim penuh, revisi celah h).
+    function isPelapor(id) {
+      return get(/databases/$(database)/documents/laporanPrivat/$(id)).data.pelaporId == uid();
+    }
+
+    // Siapa boleh membaca laporan `id` (data `d`). Warga hanya per dokumen (get), tidak bisa list.
+    function canReadLaporan(id, d) {
       return isAdmin()
         || isPengawasRw(d.rw)
         || (aktif() && role() == 'petugas' && d.assignedPetugasId == uid())
-        || (aktif() && role() == 'warga' && d.pelaporId == uid());
+        || (aktif() && role() == 'warga' && isPelapor(id));
     }
 
     // ---------- users ----------
@@ -83,6 +87,13 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // ---------- laporanPrivat ----------
+    // Identitas pelapor. Hanya pelapor sendiri yang bisa membaca (Lurah pun tidak). Ditulis Cloud Function createLaporan.
+    match /laporanPrivat/{laporanId} {
+      allow read: if signedIn() && resource.data.pelaporId == uid();
+      allow write: if false;
+    }
+
     // ---------- laporan ----------
     match /laporan/{laporanId} {
       function lama() { return resource.data; }
@@ -95,29 +106,15 @@ service cloud.firestore {
       }
       function verifikatorLaporan() { return isAdmin() || isPengawasRw(lama().rw); }
 
-      allow read: if canReadLaporan(resource.data);
+      allow read: if canReadLaporan(laporanId, resource.data);
 
-      // Hanya warga aktif; rw/rt dari claims pelapor; tanpa field penugasan.
-      allow create: if isWargaAktif()
-        && baru().keys().hasOnly(['judul', 'deskripsi', 'pelaporId', 'status', 'timestamp', 'isAnonim',
-                                  'namaPelapor', 'imageUrl', 'rw', 'rt'])
-        && baru().keys().hasAll(['judul', 'deskripsi', 'pelaporId', 'status', 'timestamp', 'isAnonim',
-                                 'namaPelapor', 'imageUrl', 'rw', 'rt'])
-        && baru().pelaporId == uid()
-        && baru().status == 'Menunggu'
-        && baru().imageUrl == ''
-        && baru().rw == tok().rw
-        && baru().rt == tok().rt
-        && teksValid(baru().judul, 150)
-        && teksValid(baru().deskripsi, 5000)
-        && baru().timestamp is int
-        && ((baru().isAnonim == true && baru().namaPelapor == 'Anonim')
-            || (baru().isAnonim == false && baru().namaPelapor == namaUser(uid())));
+      // Laporan hanya dibuat lewat Cloud Function createLaporan (laporan + laporanPrivat sekaligus).
+      allow create: if false;
 
       // Satu blok per transisi; field lain tidak boleh berubah.
       allow update: if
         // (1) Pelapor melampirkan URL foto sekali, selama laporan masih Menunggu.
-        (isWargaAktif() && lama().pelaporId == uid() && lama().status == 'Menunggu' && lama().imageUrl == ''
+        (isWargaAktif() && isPelapor(laporanId) && lama().status == 'Menunggu' && lama().imageUrl == ''
           && hanyaBerubah(['imageUrl']) && teksValid(baru().imageUrl, 2000))
         // (2) Penunjukan Ketua RT: Menunggu → Diproses oleh Lurah atau Ketua RW wilayah laporan.
         || (lama().status == 'Menunggu' && baru().status == 'Diproses'
@@ -151,20 +148,15 @@ service cloud.firestore {
       match /komentar/{komentarId} {
         function induk() { return get(/databases/$(database)/documents/laporan/$(laporanId)).data; }
 
-        allow read: if canReadLaporan(induk());
+        allow read: if canReadLaporan(laporanId, induk());
+        // Dibuat hanya lewat Cloud Function kirimKomentar (identitas dari server, UID ke komentarPrivat).
+        allow create, update, delete: if false;
+      }
 
-        // Identitas pengirim harus sesuai akun yang masuk (uid, role dari claims, nama dari users).
-        allow create: if bisaTulis()
-          && canReadLaporan(induk())
-          && request.resource.data.keys().hasOnly(['uidPengirim', 'namaPengirim', 'role', 'teks', 'timestamp', 'fotoProfil'])
-          && request.resource.data.keys().hasAll(['uidPengirim', 'namaPengirim', 'role', 'teks', 'timestamp'])
-          && request.resource.data.uidPengirim == uid()
-          && request.resource.data.role == role()
-          && request.resource.data.namaPengirim == namaUser(uid())
-          && teksValid(request.resource.data.teks, 1000)
-          && request.resource.data.timestamp is int;
-
-        allow update, delete: if false;
+      // UID pengirim komentar. Hanya pengirimnya sendiri yang bisa membaca.
+      match /komentarPrivat/{komentarId} {
+        allow read: if signedIn() && resource.data.uidPengirim == uid();
+        allow write: if false;
       }
     }
   }

@@ -10,10 +10,15 @@ beforeAll(setup);
 beforeEach(seed);
 afterAll(() => getEnv().cleanup());
 
+// Bentuk dokumen laporan versi lama (dengan pelaporId) dan versi createLaporan (tanpa pelaporId).
 const laporanBaru = (o = {}) => ({
   judul: "Sampah menumpuk", deskripsi: "Di gang 3", pelaporId: "wargaA", status: "Menunggu",
   timestamp: Date.now(), isAnonim: false, namaPelapor: "Warga A", imageUrl: "", rw: "01", rt: "01", ...o,
 });
+const laporanTanpaPelapor = (o = {}) => {
+  const {pelaporId, ...l} = laporanBaru(o);
+  return l;
+};
 const tunjuk = (by, role, petugas = "rt0101", nama = "Ketua RT 01/01") => ({
   status: "Diproses", assignedPetugasId: petugas, assignedPetugasNama: nama,
   assignedBy: by, assignedByRole: role, assignedAt: serverTimestamp(),
@@ -90,47 +95,47 @@ describe("[d] pelapor tidak boleh mengubah status/penugasan", () => {
   });
 });
 
-describe("[e] create laporan divalidasi", () => {
+describe("[e] laporan hanya dibuat lewat Cloud Function createLaporan", () => {
   const c = () => collection(db("wargaA"), "laporan");
+  test("[e] warga aktif menulis laporan valid langsung dari klien", async () => {
+    await assertFails(addDoc(c(), laporanTanpaPelapor()));
+    await assertFails(addDoc(c(), laporanBaru()));
+  });
   test("[e] pelaporId orang lain", async () => {
     await assertFails(addDoc(c(), laporanBaru({pelaporId: "wargaB", namaPelapor: "Warga B"})));
   });
   test("[e] status langsung Diproses", async () => {
     await assertFails(addDoc(c(), laporanBaru({status: "Diproses"})));
   });
-  test("[e] field penugasan sudah terisi", async () => {
-    await assertFails(addDoc(c(), laporanBaru({assignedPetugasId: "rt0101"})));
-  });
-  test("[e] namaPelapor dipalsukan", async () => {
-    await assertFails(addDoc(c(), laporanBaru({namaPelapor: "Pak Lurah"})));
-  });
   test("[e] petugas/pengawas membuat laporan", async () => {
-    await assertFails(addDoc(collection(db("rw01"), "laporan"),
-      laporanBaru({pelaporId: "rw01", namaPelapor: "Ketua RW 01"})));
+    await assertFails(addDoc(collection(db("rw01"), "laporan"), laporanTanpaPelapor()));
+  });
+  test("[e] klien menulis laporanPrivat (mengaku pelapor / memindah identitas)", async () => {
+    await assertFails(setDoc(doc(db("wargaA"), "laporanPrivat", "baru"), {pelaporId: "wargaA"}));
+    await assertFails(updateDoc(doc(db("wargaB"), "laporanPrivat", "LProses"), {pelaporId: "wargaA"}));
   });
 });
-
-describe("[f] komentar tidak bisa menyamar", () => {
-  test("[f] uidPengirim orang lain", async () => {
+describe("[f] komentar hanya dibuat lewat Cloud Function kirimKomentar", () => {
+  test("[f] pelapor menulis komentar valid langsung dari klien", async () => {
+    await assertFails(addDoc(collection(db("wargaA"), "laporan", "L1", "komentar"), komentar("wargaA")));
+  });
+  test("[f] uidPengirim orang lain / role palsu", async () => {
     await assertFails(addDoc(collection(db("wargaA"), "laporan", "L1", "komentar"),
       komentar("rw01", {namaPengirim: "Ketua RW 01", role: "pengawas"})));
-  });
-  test("[f] role palsu pengawas", async () => {
     await assertFails(addDoc(collection(db("wargaA"), "laporan", "L1", "komentar"), komentar("wargaA", {role: "pengawas"})));
   });
-  test("[f] nama palsu", async () => {
-    await assertFails(addDoc(collection(db("wargaA"), "laporan", "L1", "komentar"),
-      komentar("wargaA", {namaPengirim: "Ketua RW 01"})));
+  test("[f] staf menulis komentar langsung", async () => {
+    await assertFails(addDoc(collection(db("rw01"), "laporan", "L1", "komentar"),
+      komentar("rw01", {namaPengirim: "Ketua RW 01", role: "pengawas"})));
   });
-  test("[f] komentar pada laporan yang tidak boleh dibacanya", async () => {
-    await assertFails(addDoc(collection(db("wargaA"), "laporan", "L2", "komentar"), komentar("wargaA")));
+  test("[f] menulis komentarPrivat", async () => {
+    await assertFails(setDoc(doc(db("wargaA"), "laporan", "L1", "komentarPrivat", "x"), {uidPengirim: "wargaA"}));
   });
   test("[f] mengubah/menghapus komentar", async () => {
     await assertFails(updateDoc(doc(db("wargaA"), "laporan", "L1", "komentar", "k1"), {teks: "ubah"}));
     await assertFails(deleteDoc(doc(db("wargaA"), "laporan", "L1", "komentar", "k1")));
   });
 });
-
 describe("[g] users tidak terbaca semua akun", () => {
   test("[g] warga membaca profil warga lain", async () => {
     await assertFails(getDoc(doc(db("wargaA"), "users", "wargaB")));
@@ -152,16 +157,36 @@ describe("[g] users tidak terbaca semua akun", () => {
   });
 });
 
-describe("[h] anonimitas laporan (sebagian; tuntas di Prompt 2)", () => {
+describe("[h] identitas pelapor laporan anonim tidak terbaca selain oleh pelapor", () => {
+  test.each(["rt0101", "rw01", "lurah", "wargaB"])("[h] %s membaca laporanPrivat laporan anonim", async (uid) => {
+    await assertFails(getDoc(doc(db(uid), "laporanPrivat", "LAnon")));
+  });
+  test.each(["rw01", "lurah", "wargaB"])("[h] %s membaca komentarPrivat komentar pelapor anonim", async (uid) => {
+    await assertFails(getDoc(doc(db(uid), "laporan", "LAnon", "komentarPrivat", "ka")));
+  });
+  test.each(["rw01", "lurah"])("[h] %s list laporanPrivat / mencari laporan milik warga tertentu", async (uid) => {
+    await assertFails(getDocs(collection(db(uid), "laporanPrivat")));
+    await assertFails(getDocs(query(collection(db(uid), "laporanPrivat"), where("pelaporId", "==", "wargaA"))));
+  });
+  test("[h] dokumen laporan dan komentar anonim yang dibaca RW/Lurah tidak memuat UID pelapor", async () => {
+    for (const uid of ["rw01", "lurah"]) {
+      const lap = (await assertSucceeds(getDoc(doc(db(uid), "laporan", "LAnon")))).data();
+      expect(JSON.stringify(lap)).not.toContain("wargaA");
+      expect(lap.namaPelapor).toBe("Anonim");
+      const kom = (await assertSucceeds(getDoc(doc(db(uid), "laporan", "LAnon", "komentar", "ka")))).data();
+      expect(JSON.stringify(kom)).not.toContain("wargaA");
+    }
+  });
   test("[h] warga lain membaca laporan anonim", async () => {
     await assertFails(getDoc(doc(db("wargaB"), "laporan", "LAnon")));
   });
-  test("[h] laporan anonim dibuat dengan nama asli", async () => {
-    await assertFails(addDoc(collection(db("wargaA"), "laporan"), laporanBaru({isAnonim: true, namaPelapor: "Warga A"})));
+  test("[h] warga list semua laporan", async () => {
+    await assertFails(getDocs(collection(db("wargaA"), "laporan")));
   });
-  test.todo("[h] RT/RW/Lurah tidak dapat membaca pelaporId laporan anonim (Prompt 2: laporanPrivat)");
+  test("[h] warga query laporan per RW (mencari laporan tetangga)", async () => {
+    await assertFails(getDocs(query(collection(db("wargaA"), "laporan"), where("rw", "==", "01"))));
+  });
 });
-
 describe("[i] kewenangan admin (Lurah) terdefinisi", () => {
   test("[i] admin tidak bisa membuat laporan atas nama warga", async () => {
     await assertFails(addDoc(collection(db("lurah"), "laporan"), laporanBaru()));
@@ -294,16 +319,18 @@ describe("[positif] alur normal tiap peran tetap diizinkan", () => {
     await assertSucceeds(getDocs(query(collection(db("rw01"), "users"),
       where("rw", "==", "01"), where("role", "==", "petugas"))));
   });
-  test("[positif] warga aktif membuat laporan biasa dan anonim", async () => {
-    await assertSucceeds(addDoc(collection(db("wargaA"), "laporan"), laporanBaru()));
-    await assertSucceeds(addDoc(collection(db("wargaA"), "laporan"), laporanBaru({isAnonim: true, namaPelapor: "Anonim"})));
-  });
   test("[positif] pelapor mengisi imageUrl sekali setelah upload", async () => {
     await assertSucceeds(updateDoc(doc(db("wargaA"), "laporan", "L1"), {imageUrl: "https://foto"}));
   });
-  test("[positif] warga membaca laporan miliknya (query pelaporId)", async () => {
+  test("[positif] pelapor membaca laporanPrivat miliknya, lalu laporan per ID (termasuk yang anonim)", async () => {
+    const milik = await assertSucceeds(getDocs(query(collection(db("wargaA"), "laporanPrivat"),
+      where("pelaporId", "==", "wargaA"))));
+    expect(milik.docs.map((d) => d.id).sort()).toEqual(["L1", "LAnon", "LVerif"]);
     await assertSucceeds(getDoc(doc(db("wargaA"), "laporan", "L1")));
-    await assertSucceeds(getDocs(query(collection(db("wargaA"), "laporan"), where("pelaporId", "==", "wargaA"))));
+    await assertSucceeds(getDoc(doc(db("wargaA"), "laporan", "LAnon")));
+  });
+  test("[positif] pengirim membaca komentarPrivat miliknya", async () => {
+    await assertSucceeds(getDoc(doc(db("wargaA"), "laporan", "LAnon", "komentarPrivat", "ka")));
   });
   test("[positif] RW membaca laporan RW-nya, petugas membaca tugasnya, Lurah membaca semua", async () => {
     await assertSucceeds(getDocs(query(collection(db("rw01"), "laporan"), where("rw", "==", "01"))));
@@ -327,18 +354,11 @@ describe("[positif] alur normal tiap peran tetap diizinkan", () => {
   test("[positif] Lurah memverifikasi di RW mana pun", async () => {
     await assertSucceeds(updateDoc(doc(db("lurah"), "laporan", "L2Verif"), setujui("lurah", "admin")));
   });
-  test("[positif] komentar oleh pelapor, petugas ditugaskan, RW, Lurah", async () => {
-    await assertSucceeds(addDoc(collection(db("wargaA"), "laporan", "L1", "komentar"), komentar("wargaA")));
-    await assertSucceeds(addDoc(collection(db("rt0101"), "laporan", "LVerif", "komentar"),
-      komentar("rt0101", {namaPengirim: "Ketua RT 01/01", role: "petugas"})));
-    await assertSucceeds(addDoc(collection(db("rw01"), "laporan", "L1", "komentar"),
-      komentar("rw01", {namaPengirim: "Ketua RW 01", role: "pengawas"})));
-    await assertSucceeds(addDoc(collection(db("lurah"), "laporan", "L2", "komentar"),
-      komentar("lurah", {namaPengirim: "Lurah Bukit Duri", role: "admin"})));
-  });
   test("[positif] membaca komentar laporan yang boleh dibaca", async () => {
     await assertSucceeds(getDocs(collection(db("wargaA"), "laporan", "L1", "komentar")));
     await assertSucceeds(getDocs(collection(db("rw01"), "laporan", "L1", "komentar")));
+    await assertSucceeds(getDocs(collection(db("wargaA"), "laporan", "LAnon", "komentar")));
+    await assertFails(getDocs(collection(db("wargaB"), "laporan", "LAnon", "komentar")));
   });
   test("[positif] notifikasi: pemilik baca/tandai/hapus; klien tidak bisa membuat", async () => {
     const env = getEnv();

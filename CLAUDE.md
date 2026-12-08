@@ -22,6 +22,7 @@
 3. Integrasi Firestore, Storage, Cloud Functions, dan FCM untuk bukti foto, diskusi, pembaruan status,
    dan notifikasi otomatis.
 4. Pelaporan anonim: nama pelapor disembunyikan di antarmuka, `pelaporId` tetap dicatat.
+   (Revisi Prompt 2: anonim penuh di database; `pelaporId` hanya di `laporanPrivat`, terbaca pelapor sendiri.)
 
 Di luar cakupan (Bab 1.4): GPS/Google Maps, ekspor PDF/Excel, mode offline, iOS/web.
 
@@ -86,9 +87,9 @@ Lokasi file (dicek dari kode). Paket `com.tugas_akhir.penguaduanapp`, folder `ap
 | `ui/RiwayatScreen.kt` | Riwayat laporan Warga |
 | `ui/ProfilScreen.kt` | Profil: foto profil (Storage `profile_pics/{uid}.jpg`), ubah nama, ubah kata sandi (reauthenticate) |
 | `ui/theme/` | `PenguaduanAppTheme` (Color, Theme, Type) |
-| `functions/index.js` | `syncClaims` (users → custom claims), `onNewComment`, `onStatusUpdate` |
+| `functions/index.js` | `syncClaims` (users → custom claims), callable `createLaporan` dan `kirimKomentar`, `onNewComment`, `onStatusUpdate` |
 | `PenguaduanApplication.kt` | Menyambungkan build debug ke Firebase Emulator |
-| `util/Akses.kt`, `util/LaporanQuery.kt`, `util/PesanError.kt`, `util/Wilayah.kt` | Claims/peran, query per peran, pesan error, nomor RW/RT |
+| `util/Akses.kt`, `util/LaporanQuery.kt`, `util/LaporanSaya.kt`, `util/PesanError.kt`, `util/Wilayah.kt` | Claims/peran, query staf, laporan milik warga (via `laporanPrivat`), pesan error, nomor RW/RT |
 | `ui/PilihNomor.kt` | Dropdown RW/RT |
 | `tests/rules/`, `tests/functions/`, `tests/scripts/` | Tes rules (celah a–o), tes Functions + end-to-end, seed/aktivasi emulator |
 | `firestore.rules`, `storage.rules`, `firestore.indexes.json` (kosong), `firebase.json`, `.firebaserc` | Konfigurasi Firebase di root |
@@ -138,7 +139,7 @@ Nilai `status`: `Menunggu` → `Diproses` → `Menunggu Verifikasi` → `Selesai
 
 | Dari | Ke | Oleh | Aksi / field |
 |---|---|---|---|
-| (baru) | Menunggu | Warga | Kirim laporan; `pelaporId = auth.uid` |
+| (baru) | Menunggu | Warga | Kirim laporan lewat callable `createLaporan`; `laporanPrivat/{id}.pelaporId = auth.uid` |
 | Menunggu | Diproses | Pengawas (RW, hanya RT di RW-nya) atau Admin (Lurah, RT mana pun) | Tunjuk petugas (RT): `assignedPetugasId`, `assignedBy`, `assignedByRole`, `assignedAt` |
 | Diproses | Diproses | Pengawas atau Admin | Ganti petugas (opsional): ubah `assignedPetugasId`, dicatat di riwayat |
 | Diproses | Menunggu Verifikasi | Petugas yang ditunjuk | Kirim `fotoPenyelesaianUrl` + `catatanPenyelesaian` |
@@ -146,6 +147,7 @@ Nilai `status`: `Menunggu` → `Diproses` → `Menunggu Verifikasi` → `Selesai
 | Menunggu Verifikasi | Diproses | Pengawas (RW wilayahnya) atau Admin (Lurah) | Tolak hasil + alasan |
 
 Setiap perubahan status dicatat di subkoleksi `riwayatStatus` oleh Cloud Function (revisi poin 7c).
+**`riwayatStatus` tidak boleh memuat UID pelapor**: perubahan oleh pelapor dicatat `olehRole: "warga"` tanpa `olehUid` (anonimitas, Prompt 2).
 
 ### Pembuatan akun
 
@@ -189,9 +191,9 @@ Setiap perubahan status dicatat di subkoleksi `riwayatStatus` oleh Cloud Functio
 `nikIndex/{nik}` (baru, penanda keunikan; tidak terbaca klien)
 - `uid` String → users, `createdAt` Timestamp
 
-`laporan/{laporanId}`
+`laporan/{laporanId}` (dibuat hanya oleh callable `createLaporan`)
 - `judul` String, `deskripsi` String, `isAnonim` Boolean
-- `namaPelapor` String (berisi `Anonim` jika `isAnonim == true`), `pelaporId` String → users
+- `namaPelapor` String (berisi `Anonim` jika `isAnonim == true`). **Tidak ada `pelaporId`** (sejak Prompt 2; lihat `laporanPrivat`)
 - `imageUrl` String (Storage), `status` String
 - `fotoPenyelesaianUrl` String, `catatanPenyelesaian` String
 - `timestamp` **Long** (waktu pembuatan)
@@ -199,11 +201,18 @@ Setiap perubahan status dicatat di subkoleksi `riwayatStatus` oleh Cloud Functio
 - Target revisi: `approvedPengawasId` diganti `assignedBy` (Pengawas yang menunjuk) + `assignedAt` Timestamp;
   tambah `assignedByRole`, `verifiedBy`, `verifiedAt`, `createdAt`, `updatedAt` (Timestamp); `verifiedByRole`; `rw`, `rt` String (disalin dari profil pelapor, tidak bisa diubah klien)
 
+`laporanPrivat/{laporanId}` (Prompt 2; ID sama dengan laporan; read hanya pelapor sendiri, Lurah pun tidak; tulis hanya Admin SDK)
+- `pelaporId` String → users, `createdAt` Timestamp
+
 `laporan/{laporanId}/riwayatStatus/{id}` (baru, ditulis Cloud Function)
 - `dariStatus`, `keStatus`, `olehUid`, `olehRole`, `catatan` String, `createdAt` Timestamp
 
-`laporan/{laporanId}/komentar/{komentarId}`
-- `uidPengirim` String → users, `namaPengirim` String, `role` String, `teks` String, `timestamp` **Long**
+`laporan/{laporanId}/komentar/{komentarId}` (dibuat hanya oleh callable `kirimKomentar`)
+- `uidPengirim` String → users (**tidak ada** pada komentar pelapor laporan anonim), `namaPengirim` String (`"Pelapor (Anonim)"` untuk
+  komentar itu), `role` String, `teks` String, `timestamp` **Long**, `fotoProfil` String, `isPelapor` Boolean
+
+`laporan/{laporanId}/komentarPrivat/{komentarId}` (Prompt 2; read hanya pengirimnya; tulis hanya Admin SDK)
+- `uidPengirim` String → users, `createdAt` Timestamp
 
 `users/{uid}/notifikasi/{notifId}` (dibuat hanya oleh Cloud Functions / Admin SDK)
 - `title` String, `body` String, `laporanId` String → laporan, `isRead` Boolean, `timestamp` **Timestamp**
@@ -224,7 +233,7 @@ Tidak ada field riwayat perubahan status; ini terkait revisi poin 7.
 - `users`: read = terautentikasi; write = pemilik dokumen. `laporan`: read/create = terautentikasi; update = petugas/pengawas/admin
   **atau** pelapor. `komentar`: read/create = terautentikasi. Celah a–o di REVISI_PENGUJI poin 9.
 
-### Saat ini (revisi poin 9, branch `revisi/1-rbac`)
+### Saat ini (revisi poin 9 + anonim penuh, branch `revisi/1-rbac` dan `revisi/2-anonim`)
 
 Kewenangan dari custom claims (`role`, `rw`, `rt`, `statusAkun`, `aktif`) yang disalin Cloud Function `syncClaims` dari `users/{uid}`.
 Klien tidak bisa mengubah field kewenangan, jadi perubahan peran/wilayah/status akun hanya lewat Admin SDK (Console, skrip, callable Prompt 5).
@@ -235,13 +244,17 @@ Klien tidak bisa mengubah field kewenangan, jadi perubahan peran/wilayah/status 
 | `users/{uid}/private/*` | pemilik, Lurah | tidak ada (Cloud Function) |
 | `users/{uid}/notifikasi/*` | pemilik | update `isRead`, delete oleh pemilik; create tidak ada |
 | `nikIndex/*` | tidak ada | tidak ada |
-| `laporan/{id}` | warga pemilik; RT yang ditunjuk; RW wilayahnya; Lurah | create warga aktif (rw/rt dari claims); update per transisi; delete tidak ada |
-| `laporan/{id}/komentar/*` | yang boleh membaca laporan | create akun boleh-tulis, identitas sesuai akun; update/delete tidak ada |
+| `laporanPrivat/{id}` | hanya pelapor (`pelaporId == uid`) | tidak ada (callable `createLaporan`) |
+| `laporan/{id}` | pelapor (dicek via `laporanPrivat`, per dokumen; list ditolak); RT yang ditunjuk; RW wilayahnya; Lurah | create tidak ada (callable `createLaporan`); update per transisi; delete tidak ada |
+| `laporan/{id}/komentar/*` | yang boleh membaca laporan | tidak ada (callable `kirimKomentar`) |
+| `laporan/{id}/komentarPrivat/*` | hanya pengirim | tidak ada (callable `kirimKomentar`) |
 
 Transisi `laporan`: pelapor isi `imageUrl` sekali (Menunggu) · Menunggu→Diproses (tunjuk, RW/Lurah, RT aktif ber-`rw` sama) ·
 Diproses→Menunggu Verifikasi (RT yang ditunjuk) · Menunggu Verifikasi→Selesai/Diproses (RW wilayahnya/Lurah).
 Storage: `laporan/{id}/foto.jpg` (pelapor, Menunggu), `laporan/{id}/penyelesaian/*` (RT ditunjuk, Diproses), `profile_pics/{uid}.jpg`
 (pemilik); gambar ≤ 5 MB. Akun lama tanpa claims/`rw` tidak lolos rules baru (perlu migrasi sebelum deploy).
+Laporan lama dengan `pelaporId`: `tests/scripts/migrasi-laporan-privat.js` (dry-run default, emulator; ke project asli hanya `--project-asli --ya`, tanya dulu).
+Warga membaca laporannya lewat `util/LaporanSaya.kt` (`rememberLaporanSaya`); `queryLaporan` hanya untuk staf.
 
 ## Perbedaan kode ↔ dokumen (hasil cek kode, 8 Des 2026)
 
@@ -254,14 +267,14 @@ Baris bertanda ✅ sudah disesuaikan di kode (revisi poin 9); dokumen TA masih p
 | 3 | Skema `users`: email, nama, role, fcmToken | + `profilePicUrl`; `fcmToken` tidak ditulis saat daftar |
 | 4 | Skema `komentar` | + `fotoProfil` |
 | 5 | Peran `admin` ada di rules tetapi tidak dipakai | ✅ diperbaiki: admin (Lurah) mendapat menu staf, boleh menunjuk dan memverifikasi di semua RW. Halaman Admin → Prompt 5 |
-| 6 | Riwayat (U13) per Warga | ✅ diperbaiki: query `pelaporId == uid` di server (rules menolak query tanpa filter) |
+| 6 | Riwayat (U13) per Warga | ✅ diperbaiki: query `laporanPrivat where pelaporId == uid` lalu baca laporan per ID (rules menolak query warga ke `laporan`) |
 | 7 | Listener dilepas di `onDispose` | ✅ diperbaiki: semua listener (Detail, komentar, Daftar, Home, Riwayat, Profil) memakai `DisposableEffect` + `remove()` |
 | 8 | Statistik beranda | ✅ diperbaiki: dihitung dari query per peran (RT: tugasnya, RW: RW-nya, Lurah: semua) |
 | 9 | Notifikasi ke Pengawas | ✅ diperbaiki: ke Ketua RW wilayah laporan + Lurah (+ RT yang ditunjuk); role/nama pengirim komentar dari `users` |
 | 10 | Ubah profil: hanya nama | `ProfilScreen` juga mengganti kata sandi (reauthenticate + `updatePassword`) dan foto profil |
 | 11 | `storage.rules` tidak dibahas | ✅ diperbaiki (lihat bagian Security Rules); perlu ditambahkan ke laporan Bab 4.1.3 |
 | 12 | Klaim tugas + status `Menunggu ACC Tugas` (Bab 3.7.4) | Klaim dihapus; RW/Lurah menunjuk Ketua RT (`DialogTunjukPetugas`, transaksi). Status lama hanya tersisa di warna badge (Prompt 4) |
-| 13 | Laporan anonim menyimpan nama asli di `namaPelapor` | Laporan anonim baru menyimpan `namaPelapor = "Anonim"`; `pelaporId` masih ada (Prompt 2) |
+| 13 | Laporan anonim menyimpan nama asli di `namaPelapor`; `pelaporId` di laporan | ✅ diperbaiki (Prompt 2): `namaPelapor = "Anonim"`, `pelaporId` dipindah ke `laporanPrivat` (semua laporan) |
 
 ## Aturan kerja untuk Claude
 

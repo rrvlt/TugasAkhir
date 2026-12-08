@@ -1,6 +1,7 @@
 // Mengisi emulator dengan data uji Kelurahan Bukit Duri (hanya emulator; lihat emulator-admin.js).
 // Pemakaian: jalankan `npm run emulators` di terminal lain, lalu `npm run seed`.
 const {db, auth, claimsDari, projectId} = require("./emulator-admin");
+const {Timestamp} = require("firebase-admin/firestore");
 
 const SANDI = "sipadu123";
 
@@ -41,11 +42,14 @@ async function main() {
   let t = Date.now() - 3 * 3600 * 1000;
   for (const l of LAPORAN) {
     const p = byUid[l.pelapor];
+    t += 600000;
+    // Sama dengan createLaporan: identitas pelapor hanya di laporanPrivat.
     await db.collection("laporan").doc(l.id).set({
-      judul: l.judul, deskripsi: l.deskripsi, pelaporId: l.pelapor,
+      judul: l.judul, deskripsi: l.deskripsi,
       namaPelapor: l.isAnonim ? "Anonim" : p.nama, isAnonim: l.isAnonim,
-      status: "Menunggu", imageUrl: "", rw: p.rw, rt: p.rt, timestamp: (t += 600000),
+      status: "Menunggu", imageUrl: "", rw: p.rw, rt: p.rt, timestamp: t,
     });
+    await db.collection("laporanPrivat").doc(l.id).set({pelaporId: l.pelapor, createdAt: Timestamp.fromMillis(t)});
   }
   console.log("\nAkun uji (kata sandi semua: " + SANDI + "):");
   for (const u of USERS) {
