@@ -3,6 +3,10 @@ package com.tugas_akhir.penguaduanapp.ui
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
+import com.google.firebase.storage.StorageMetadata
+import com.tugas_akhir.penguaduanapp.util.Peran
+import com.tugas_akhir.penguaduanapp.util.Wilayah
+import com.tugas_akhir.penguaduanapp.util.pesanError
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -50,6 +54,9 @@ fun ProfilScreen(rootNavController: NavController) {
     var currentUserName by remember { mutableStateOf("") }
     var currentEmail by remember { mutableStateOf("") }
     var currentRole by remember { mutableStateOf("") }
+    var currentRw by remember { mutableStateOf<String?>(null) }
+    var currentRt by remember { mutableStateOf<String?>(null) }
+    var currentStatusAkun by remember { mutableStateOf<String?>(null) }
     var currentUserPicUrl by remember { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(true) }
 
@@ -72,7 +79,13 @@ fun ProfilScreen(rootNavController: NavController) {
 
     val imagePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
-    ) { uri: Uri? -> pickedImageUri = uri }
+    ) { uri: Uri? ->
+        if (uri != null && ukuranFile(context, uri) >= BATAS_FOTO) {
+            Toast.makeText(context, "Ukuran foto maksimal 5 MB.", Toast.LENGTH_SHORT).show()
+        } else {
+            pickedImageUri = uri
+        }
+    }
 
     // 1. Fetch Data Real-time
     DisposableEffect(uid) {
@@ -90,6 +103,9 @@ fun ProfilScreen(rootNavController: NavController) {
                     currentUserName = snapshot.getString("nama") ?: ""
                     currentEmail = snapshot.getString("email") ?: ""
                     currentRole = snapshot.getString("role") ?: "warga"
+                    currentRw = snapshot.getString("rw")
+                    currentRt = snapshot.getString("rt")
+                    currentStatusAkun = snapshot.getString("statusAkun")
                     currentUserPicUrl = snapshot.getString("profilePicUrl") ?: ""
                 }
                 isLoading = false
@@ -101,25 +117,33 @@ fun ProfilScreen(rootNavController: NavController) {
     LaunchedEffect(pickedImageUri) {
         if (pickedImageUri != null && uid != null) {
             isUploading = true
+            val uri = pickedImageUri!!
             val storageRef = storage.reference.child("profile_pics/$uid.jpg")
-            storageRef.putFile(pickedImageUri!!)
-                .addOnSuccessListener {
-                    storageRef.downloadUrl.addOnSuccessListener { url ->
-                        db.collection("users").document(uid).update("profilePicUrl", url.toString())
-                            .addOnSuccessListener {
-                                isUploading = false
-                                pickedImageUri = null
-                                Toast.makeText(context, "Foto profil diperbarui!", Toast.LENGTH_SHORT).show()
-                            }
-                            .addOnFailureListener { _ ->
-                                isUploading = false
-                                Toast.makeText(context, "Gagal memproses: Periksa koneksi internet atau server Anda.", Toast.LENGTH_SHORT).show()
-                            }
-                    }
+            val meta = StorageMetadata.Builder()
+                .setContentType(context.contentResolver.getType(uri) ?: "image/jpeg")
+                .build()
+            storageRef.putFile(uri, meta)
+                .continueWithTask { task ->
+                    if (!task.isSuccessful) throw task.exception!!
+                    storageRef.downloadUrl
                 }
-                .addOnFailureListener { _ ->
+                .addOnSuccessListener { url ->
+                    db.collection("users").document(uid).update("profilePicUrl", url.toString())
+                        .addOnSuccessListener {
+                            isUploading = false
+                            pickedImageUri = null
+                            Toast.makeText(context, "Foto profil diperbarui!", Toast.LENGTH_SHORT).show()
+                        }
+                        .addOnFailureListener { e ->
+                            isUploading = false
+                            pickedImageUri = null
+                            Toast.makeText(context, pesanError(e), Toast.LENGTH_SHORT).show()
+                        }
+                }
+                .addOnFailureListener { e ->
                     isUploading = false
-                    Toast.makeText(context, "Gagal memproses: Periksa koneksi internet atau server Anda.", Toast.LENGTH_SHORT).show()
+                    pickedImageUri = null
+                    Toast.makeText(context, pesanError(e), Toast.LENGTH_SHORT).show()
                 }
         }
     }
@@ -206,6 +230,7 @@ fun ProfilScreen(rootNavController: NavController) {
                 color = when (currentRole.lowercase()) {
                     "petugas" -> Color(0xFF1976D2)
                     "pengawas" -> Color(0xFF388E3C)
+                    "admin" -> Color(0xFF6A1B9A)
                     else -> MaterialTheme.colorScheme.secondary
                 },
                 shape = RoundedCornerShape(8.dp)
@@ -216,6 +241,27 @@ fun ProfilScreen(rootNavController: NavController) {
                     color = Color.White,
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold
+                )
+            }
+
+            // Wilayah dan status akun (diubah hanya oleh Ketua RW / Lurah)
+            if (currentRw != null) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = Wilayah.label(currentRw, currentRt),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (currentRole == Peran.WARGA && currentStatusAkun != null) {
+                Text(
+                    text = when (currentStatusAkun) {
+                        "aktif" -> "Akun terverifikasi"
+                        "ditolak" -> "Pendaftaran ditolak Ketua RW"
+                        else -> "Menunggu verifikasi Ketua RW"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (currentStatusAkun == "aktif") Color(0xFF388E3C) else MaterialTheme.colorScheme.error
                 )
             }
 
@@ -341,17 +387,17 @@ fun ProfilScreen(rootNavController: NavController) {
                                             showEditDialog = false
                                             Toast.makeText(context, "Profil & Sandi diperbarui!", Toast.LENGTH_SHORT).show()
                                         }
-                                        .addOnFailureListener { _ ->
+                                        .addOnFailureListener { e ->
                                             isSaving = false
-                                            Toast.makeText(context, "Gagal memproses: Periksa koneksi internet atau server Anda.", Toast.LENGTH_SHORT).show()
+                                            Toast.makeText(context, pesanError(e), Toast.LENGTH_SHORT).show()
                                         }
-                                }.addOnFailureListener { _ ->
+                                }.addOnFailureListener { e ->
                                     isSaving = false
-                                    Toast.makeText(context, "Gagal memproses: Periksa koneksi internet atau server Anda.", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, pesanError(e), Toast.LENGTH_SHORT).show()
                                 }
-                            }?.addOnFailureListener { _ ->
+                            }?.addOnFailureListener { e ->
                                 isSaving = false
-                                Toast.makeText(context, "Gagal memproses: Periksa koneksi internet atau server Anda.", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, pesanError(e), Toast.LENGTH_SHORT).show()
                             }
                         } else {
                             // Scenario A: Only update name
@@ -361,9 +407,9 @@ fun ProfilScreen(rootNavController: NavController) {
                                     showEditDialog = false
                                     Toast.makeText(context, "Nama berhasil diperbarui!", Toast.LENGTH_SHORT).show()
                                 }
-                                .addOnFailureListener { _ ->
+                                .addOnFailureListener { e ->
                                     isSaving = false
-                                    Toast.makeText(context, "Gagal memproses: Periksa koneksi internet atau server Anda.", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, pesanError(e), Toast.LENGTH_SHORT).show()
                                 }
                         }
                     },

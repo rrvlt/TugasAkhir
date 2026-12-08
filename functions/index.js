@@ -1,155 +1,175 @@
 const functions = require("firebase-functions/v1");
 const admin = require("firebase-admin");
+const {FieldValue} = require("firebase-admin/firestore");
 admin.initializeApp();
 
-// Fungsi bantuan untuk menyimpan riwayat ke Firestore
+const REGION = "asia-southeast2";
+const db = () => admin.firestore();
+
+// Label peran untuk teks notifikasi.
+const LABEL_PERAN = {petugas: "Petugas", pengawas: "Pengawas", admin: "Admin"};
+
+// Simpan notifikasi ke kotak masuk users/{uid}/notifikasi.
 async function simpanRiwayatNotifikasi(uid, title, body, laporanId) {
-    try {
-        await admin.firestore().collection("users").doc(uid).collection("notifikasi").add({
-            title: title,
-            body: body,
-            laporanId: laporanId,
-            isRead: false, // Default belum terbaca
-            timestamp: admin.firestore.FieldValue.serverTimestamp()
-        });
-    } catch (error) {
-        console.error("Gagal menyimpan riwayat notifikasi untuk UID:", uid, error);
+  try {
+    await db().collection("users").doc(uid).collection("notifikasi").add({
+      title: title,
+      body: body,
+      laporanId: laporanId,
+      isRead: false,
+      timestamp: FieldValue.serverTimestamp(),
+    });
+  } catch (error) {
+    console.error("Gagal menyimpan notifikasi untuk UID:", uid, error);
+  }
+}
+
+// Simpan notifikasi untuk setiap UID lalu kirim FCM ke token yang ada.
+async function kirimNotifikasi(uids, title, body, laporanId) {
+  const tokens = [];
+  for (const uid of uids) {
+    await simpanRiwayatNotifikasi(uid, title, body, laporanId);
+    const userDoc = await db().collection("users").doc(uid).get();
+    if (userDoc.exists && userDoc.data().fcmToken) {
+      tokens.push(userDoc.data().fcmToken);
     }
+  }
+  if (tokens.length === 0) return null;
+  try {
+    return await admin.messaging().sendEachForMulticast({
+      notification: {title: title, body: body},
+      data: {laporanId: laporanId},
+      tokens: tokens,
+    });
+  } catch (error) {
+    // Di emulator (project demo) FCM tidak tersedia; notifikasi Firestore tetap tersimpan.
+    console.error("Gagal mengirim FCM:", error.message);
+    return null;
+  }
+}
+
+// Lurah (admin aktif) dan Ketua RW di wilayah laporan.
+async function pengelolaWilayah(rw) {
+  const uids = new Set();
+  const adminSnap = await db().collection("users").where("role", "==", "admin").get();
+  adminSnap.forEach((doc) => {
+    if (doc.data().aktif !== false) uids.add(doc.id);
+  });
+  if (rw) {
+    const rwSnap = await db().collection("users")
+        .where("role", "==", "pengawas").where("rw", "==", rw).get();
+    rwSnap.forEach((doc) => {
+      if (doc.data().aktif !== false) uids.add(doc.id);
+    });
+  }
+  return uids;
 }
 
 /**
- * Trigger 1: Komentar Baru
+ * Menyalin field kewenangan users/{uid} ke custom claims Firebase Auth.
+ * Security Rules membaca claims ini (request.auth.token), bukan dokumen users.
+ * Field kewenangan hanya bisa diubah Admin SDK (rules menolak klien), jadi claims mengikuti sumber yang tepercaya.
  */
-exports.onNewComment = functions.region("asia-southeast2").firestore
-    .document("laporan/{laporanId}/komentar/{komentarId}")
-    .onCreate(async (snapshot, context) => {
-        const laporanId = context.params.laporanId;
-        const commentData = snapshot.data();
+exports.syncClaims = functions.region(REGION).firestore
+    .document("users/{uid}")
+    .onWrite(async (change, context) => {
+      if (!change.after.exists) return null;
+      const uid = context.params.uid;
+      const d = change.after.data();
 
-        const nama = commentData.namaPengirim || "Seseorang";
-        const teks = commentData.teks || "mengirim komentar baru";
-        const role = commentData.role;
-        const uidPengirim = commentData.uidPengirim;
+      const claims = {role: d.role || "warga", aktif: d.aktif !== false};
+      if (d.rw) claims.rw = d.rw;
+      if (d.rt) claims.rt = d.rt;
+      if (d.statusAkun) claims.statusAkun = d.statusAkun;
 
-        const laporanDoc = await admin.firestore().collection("laporan").doc(laporanId).get();
-        if (!laporanDoc.exists) return null;
-
-        const laporanData = laporanDoc.data();
-        const pelaporId = laporanData.pelaporId;
-
-        const titleText = `Komentar baru di ${laporanData.judul || "Laporan"}`;
-        const bodyText = `${nama}: "${teks}"`;
-
-        if (role === "warga") {
-            const tokens = [];
-            const targetUids = new Set();
-
-            if (laporanData.assignedPetugasId && laporanData.assignedPetugasId !== uidPengirim) {
-                targetUids.add(laporanData.assignedPetugasId);
-            }
-
-            const pengawasSnapshot = await admin.firestore().collection("users").where("role", "==", "pengawas").get();
-            pengawasSnapshot.forEach((doc) => {
-                if (doc.id !== uidPengirim) {
-                    targetUids.add(doc.id);
-                }
-            });
-
-            for (const uid of targetUids) {
-                await simpanRiwayatNotifikasi(uid, titleText, bodyText, laporanId);
-
-                const userDoc = await admin.firestore().collection("users").doc(uid).get();
-                if (userDoc.exists && userDoc.data().fcmToken) {
-                    tokens.push(userDoc.data().fcmToken);
-                }
-            }
-
-            if (tokens.length > 0) {
-                return admin.messaging().sendEachForMulticast({
-                    notification: { title: titleText, body: bodyText },
-                    data: { laporanId: laporanId },
-                    tokens: tokens,
-                });
-            }
-
-        } else if (role === "petugas" || role === "pengawas") {
-            if (!pelaporId || pelaporId === uidPengirim) return null;
-
-            const titleStaff = `Tanggapan dari ${role === "petugas" ? "Petugas" : "Pengawas"}`;
-
-            await simpanRiwayatNotifikasi(pelaporId, titleStaff, bodyText, laporanId);
-
-            const userDoc = await admin.firestore().collection("users").doc(pelaporId).get();
-            if (userDoc.exists && userDoc.data().fcmToken) {
-                return admin.messaging().send({
-                    notification: { title: titleStaff, body: bodyText },
-                    data: { laporanId: laporanId },
-                    token: userDoc.data().fcmToken,
-                });
-            }
-        }
+      let user;
+      try {
+        user = await admin.auth().getUser(uid);
+      } catch (error) {
+        console.warn("syncClaims: akun Auth tidak ditemukan untuk UID:", uid);
         return null;
+      }
+      const lama = user.customClaims || {};
+      const sama = Object.keys(claims).length === Object.keys(lama).length &&
+        Object.keys(claims).every((k) => claims[k] === lama[k]);
+      if (sama) return null;
+
+      await admin.auth().setCustomUserClaims(uid, claims);
+      return null;
     });
 
 /**
- * Trigger 2: Perubahan Status Laporan (UPDATED untuk Broadcast ke Pengawas)
+ * Trigger: komentar baru.
+ * Peran dan nama pengirim diambil dari users/{uidPengirim}, BUKAN dari isi komentar kiriman klien.
  */
-exports.onStatusUpdate = functions.region("asia-southeast2").firestore
+exports.onNewComment = functions.region(REGION).firestore
+    .document("laporan/{laporanId}/komentar/{komentarId}")
+    .onCreate(async (snapshot, context) => {
+      const laporanId = context.params.laporanId;
+      const commentData = snapshot.data();
+      const uidPengirim = commentData.uidPengirim;
+      if (!uidPengirim) return null;
+
+      const pengirimDoc = await db().collection("users").doc(uidPengirim).get();
+      if (!pengirimDoc.exists) return null;
+      const pengirim = pengirimDoc.data();
+      const role = pengirim.role;
+      const nama = pengirim.nama || "Seseorang";
+      if (commentData.role !== role) {
+        console.warn("Komentar dengan role tidak sesuai profil diabaikan rolenya:", laporanId, context.params.komentarId);
+      }
+
+      const laporanDoc = await db().collection("laporan").doc(laporanId).get();
+      if (!laporanDoc.exists) return null;
+      const laporanData = laporanDoc.data();
+      const pelaporId = laporanData.pelaporId;
+
+      const teks = commentData.teks || "mengirim komentar baru";
+      const bodyText = `${nama}: "${teks}"`;
+
+      if (role === "warga") {
+        // Ke Ketua RT yang ditunjuk, Ketua RW wilayah laporan, dan Lurah.
+        const target = await pengelolaWilayah(laporanData.rw);
+        if (laporanData.assignedPetugasId) target.add(laporanData.assignedPetugasId);
+        target.delete(uidPengirim);
+        const titleText = `Komentar baru di ${laporanData.judul || "Laporan"}`;
+        return kirimNotifikasi(target, titleText, bodyText, laporanId);
+      }
+
+      if (LABEL_PERAN[role]) {
+        // Tanggapan staf ke pelapor.
+        if (!pelaporId || pelaporId === uidPengirim) return null;
+        const titleStaff = `Tanggapan dari ${LABEL_PERAN[role]}`;
+        return kirimNotifikasi([pelaporId], titleStaff, bodyText, laporanId);
+      }
+      return null;
+    });
+
+/**
+ * Trigger: perubahan status laporan.
+ * Penerima: pelapor, Ketua RW wilayah laporan, Lurah, dan Ketua RT yang ditunjuk.
+ */
+exports.onStatusUpdate = functions.region(REGION).firestore
     .document("laporan/{laporanId}")
     .onUpdate(async (change, context) => {
-        const newData = change.after.data();
-        const oldData = change.before.data();
-        const laporanId = context.params.laporanId;
+      const newData = change.after.data();
+      const oldData = change.before.data();
+      const laporanId = context.params.laporanId;
 
-        // Cek apakah terjadi perubahan pada field 'status'
-        if (newData.status !== oldData.status) {
-            const pelaporId = newData.pelaporId;
-            const titleStatus = "Update Status Laporan";
-            const bodyStatus = `Laporan "${newData.judul}" sekarang berstatus: ${newData.status}`;
+      if (newData.status === oldData.status) return null;
 
-            // Menggunakan Set untuk menghindari duplikasi UID target
-            const targetUids = new Set();
+      const titleStatus = "Update Status Laporan";
+      const bodyStatus = `Laporan "${newData.judul}" sekarang berstatus: ${newData.status}`;
 
-            // 1. Tambahkan Pelapor (Warga) ke target jika ada
-            if (pelaporId) {
-                targetUids.add(pelaporId);
-            }
+      let target;
+      try {
+        target = await pengelolaWilayah(newData.rw);
+      } catch (error) {
+        console.error("Gagal mengambil data pengelola wilayah:", error);
+        target = new Set();
+      }
+      if (newData.pelaporId) target.add(newData.pelaporId);
+      if (newData.assignedPetugasId) target.add(newData.assignedPetugasId);
 
-            // 2. Cari dan tambahkan seluruh Pengawas ke target
-            try {
-                const pengawasSnapshot = await admin.firestore().collection("users").where("role", "==", "pengawas").get();
-                pengawasSnapshot.forEach((doc) => {
-                    targetUids.add(doc.id); // doc.id adalah UID dari pengguna berstatus pengawas
-                });
-            } catch (error) {
-                console.error("Gagal mengambil data pengawas untuk update status:", error);
-            }
-
-            const tokens = [];
-
-            // Iterasi semua target untuk simpan ke database dan kumpulkan token FCM
-            for (const uid of targetUids) {
-                // Simpan riwayat ke kotak masuk sub-koleksi pengguna masing-masing
-                await simpanRiwayatNotifikasi(uid, titleStatus, bodyStatus, laporanId);
-
-                // Ambil token FCM pengguna
-                const userDoc = await admin.firestore().collection("users").doc(uid).get();
-                if (userDoc.exists && userDoc.data().fcmToken) {
-                    tokens.push(userDoc.data().fcmToken);
-                }
-            }
-
-            // Kirim notifikasi secara massal jika token valid ditemukan
-            if (tokens.length > 0) {
-                return admin.messaging().sendEachForMulticast({
-                    notification: {
-                        title: titleStatus,
-                        body: bodyStatus,
-                    },
-                    data: { laporanId: laporanId },
-                    tokens: tokens,
-                });
-            }
-        }
-        return null;
+      return kirimNotifikasi(target, titleStatus, bodyStatus, laporanId);
     });

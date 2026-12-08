@@ -26,11 +26,15 @@ import androidx.navigation.NavController
 import androidx.navigation.compose.rememberNavController
 import coil.compose.AsyncImage
 import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.storage.FirebaseStorage
+import com.google.firebase.storage.StorageMetadata
+import com.tugas_akhir.penguaduanapp.util.Akses
+import com.tugas_akhir.penguaduanapp.util.pesanError
+import com.tugas_akhir.penguaduanapp.util.rememberAkses
+import android.content.Context
+import android.provider.OpenableColumns
 import com.tugas_akhir.penguaduanapp.ui.theme.PenguaduanAppTheme
-import java.util.UUID
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -41,11 +45,17 @@ fun PengaduanScreen(navController: NavController) {
     var isLoading by remember { mutableStateOf(false) }
     var imageUri by remember { mutableStateOf<Uri?>(null) }
     var isAnonim by remember { mutableStateOf(false) }
+    val akses = rememberAkses()
 
     val launcher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
-        imageUri = uri
+        // Storage Rules menolak file > 5 MB; cek lebih dulu agar pesannya jelas.
+        if (uri != null && ukuranFile(context, uri) >= BATAS_FOTO) {
+            Toast.makeText(context, "Ukuran foto maksimal 5 MB.", Toast.LENGTH_SHORT).show()
+        } else {
+            imageUri = uri
+        }
     }
 
     Scaffold(
@@ -89,6 +99,11 @@ fun PengaduanScreen(navController: NavController) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 )
+
+                if (akses != null && !akses.bisaTulis) {
+                    Spacer(modifier = Modifier.height(16.dp))
+                    StatusAkunCard(akses)
+                }
 
                 Spacer(modifier = Modifier.height(32.dp))
 
@@ -190,95 +205,85 @@ fun PengaduanScreen(navController: NavController) {
 
                 // Submit Button
                 Button(
-                    onClick =  {
-                        try {
-                            // 1. Validasi Kosong
-                            if (judul.isBlank() || deskripsi.isBlank()) {
-                                Toast.makeText(context, "Judul dan Deskripsi wajib diisi!", Toast.LENGTH_SHORT).show()
-                                return@Button
-                            }
-
-                            isLoading = true
-                            val uid = FirebaseAuth.getInstance().currentUser?.uid
-                            if (uid == null) {
-                                isLoading = false
-                                Toast.makeText(context, "Error: User belum login!", Toast.LENGTH_SHORT).show()
-                                return@Button
-                            }
-
-                            // 2. Ambil Nama Pelapor
-                            FirebaseFirestore.getInstance().collection("users").document(uid).get()
-                                .addOnSuccessListener { document ->
-                                    try {
-                                        val namaPelapor = document.getString("nama") ?: "Warga"
-
-                                        val laporanData = hashMapOf(
-                                            "judul" to judul,
-                                            "deskripsi" to deskripsi,
-                                            "pelaporId" to uid,
-                                            "status" to "Menunggu",
-                                            "timestamp" to System.currentTimeMillis(),
-                                            "isAnonim" to isAnonim,
-                                            "namaPelapor" to namaPelapor,
-                                            "imageUrl" to ""
-                                        )
-
-                                        val uriAman = imageUri
-
-                                        if (uriAman != null) {
-                                            // JALUR DENGAN FOTO
-                                            val storageRef = FirebaseStorage.getInstance().getReference("laporan_fotos/${java.util.UUID.randomUUID()}.jpg")
-                                            storageRef.putFile(uriAman)
-                                                .addOnSuccessListener { taskSnapshot ->
-                                                    taskSnapshot.storage.downloadUrl.addOnSuccessListener { uri ->
-                                                        laporanData["imageUrl"] = uri.toString()
-                                                        FirebaseFirestore.getInstance().collection("laporan").add(laporanData)
-                                                            .addOnSuccessListener {
-                                                                isLoading = false
-                                                                Toast.makeText(context, "Laporan terkirim!", Toast.LENGTH_SHORT).show()
-                                                                navController.popBackStack()
-                                                            }
-                                                    }.addOnFailureListener { _ ->
-                                                        isLoading = false
-                                                        Toast.makeText(context, "Gagal mengirim laporan: Periksa koneksi internet Anda.", Toast.LENGTH_SHORT).show()
-                                                    }
-                                                }
-                                                .addOnFailureListener { _ ->
-                                                    isLoading = false
-                                                    Toast.makeText(context, "Gagal mengirim laporan: Periksa koneksi internet Anda.", Toast.LENGTH_SHORT).show()
-                                                }
-                                        } else {
-                                            // JALUR TANPA FOTO
-                                            FirebaseFirestore.getInstance().collection("laporan").add(laporanData)
-                                                .addOnSuccessListener {
-                                                    isLoading = false
-                                                    Toast.makeText(context, "Laporan terkirim (Tanpa Foto)!", Toast.LENGTH_SHORT).show()
-                                                    navController.popBackStack()
-                                                }
-                                                .addOnFailureListener { _ ->
-                                                    isLoading = false
-                                                    Toast.makeText(context, "Gagal mengirim laporan: Periksa koneksi internet Anda.", Toast.LENGTH_SHORT).show()
-                                                }
-                                        }
-                                    } catch (e: Exception) {
-                                        isLoading = false
-                                        Toast.makeText(context, "Error Internal: ${e.message}", Toast.LENGTH_LONG).show()
-                                    }
-                                }
-                                .addOnFailureListener { _ ->
-                                    isLoading = false
-                                    Toast.makeText(context, "Gagal mengirim laporan: Periksa koneksi internet Anda.", Toast.LENGTH_SHORT).show()
-                                }
-                        } catch (e: Exception) {
-                            isLoading = false
-                            Toast.makeText(context, "Error Sistem: ${e.message}", Toast.LENGTH_LONG).show()
+                    onClick = {
+                        val a = akses
+                        if (a == null || !a.bisaTulis) {
+                            Toast.makeText(context, "Akun Anda belum dapat membuat laporan.", Toast.LENGTH_SHORT).show()
+                            return@Button
                         }
+                        if (judul.isBlank() || deskripsi.isBlank()) {
+                            Toast.makeText(context, "Judul dan Deskripsi wajib diisi!", Toast.LENGTH_SHORT).show()
+                            return@Button
+                        }
+                        val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return@Button
+                        isLoading = true
+                        val db = FirebaseFirestore.getInstance()
+
+                        fun selesai(pesan: String) {
+                            isLoading = false
+                            Toast.makeText(context, pesan, Toast.LENGTH_LONG).show()
+                            navController.popBackStack()
+                        }
+
+                        db.collection("users").document(uid).get()
+                            .addOnSuccessListener { profil ->
+                                // Laporan anonim tidak menyimpan nama asli. rw/rt dari claims (divalidasi rules).
+                                val ref = db.collection("laporan").document()
+                                val laporanData = hashMapOf(
+                                    "judul" to judul.trim(),
+                                    "deskripsi" to deskripsi.trim(),
+                                    "pelaporId" to uid,
+                                    "status" to "Menunggu",
+                                    "timestamp" to System.currentTimeMillis(),
+                                    "isAnonim" to isAnonim,
+                                    "namaPelapor" to if (isAnonim) "Anonim" else (profil.getString("nama") ?: ""),
+                                    "imageUrl" to "",
+                                    "rw" to a.rw,
+                                    "rt" to a.rt
+                                )
+                                ref.set(laporanData)
+                                    .addOnSuccessListener {
+                                        val uri = imageUri
+                                        if (uri == null) {
+                                            selesai("Laporan terkirim (Tanpa Foto)!")
+                                            return@addOnSuccessListener
+                                        }
+                                        // Foto disimpan per laporan, path tanpa UID pelapor.
+                                        val fotoRef = FirebaseStorage.getInstance().reference.child("laporan/${ref.id}/foto.jpg")
+                                        val meta = StorageMetadata.Builder()
+                                            .setContentType(context.contentResolver.getType(uri) ?: "image/jpeg")
+                                            .build()
+                                        fotoRef.putFile(uri, meta)
+                                            .continueWithTask { task ->
+                                                if (!task.isSuccessful) throw task.exception!!
+                                                fotoRef.downloadUrl
+                                            }
+                                            .addOnSuccessListener { url ->
+                                                ref.update("imageUrl", url.toString())
+                                                    .addOnSuccessListener { selesai("Laporan terkirim!") }
+                                                    .addOnFailureListener { e ->
+                                                        selesai("Laporan terkirim, tetapi foto gagal disimpan. ${pesanError(e)}")
+                                                    }
+                                            }
+                                            .addOnFailureListener { e ->
+                                                selesai("Laporan terkirim tanpa foto. ${pesanError(e)}")
+                                            }
+                                    }
+                                    .addOnFailureListener { e ->
+                                        isLoading = false
+                                        Toast.makeText(context, pesanError(e), Toast.LENGTH_SHORT).show()
+                                    }
+                            }
+                            .addOnFailureListener { e ->
+                                isLoading = false
+                                Toast.makeText(context, pesanError(e), Toast.LENGTH_SHORT).show()
+                            }
                     },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(56.dp),
                     shape = RoundedCornerShape(16.dp),
-                    enabled = !isLoading,
+                    enabled = !isLoading && akses?.bisaTulis == true,
                     elevation = ButtonDefaults.buttonElevation(defaultElevation = 4.dp)
                 ) {
                     Text(
@@ -292,6 +297,37 @@ fun PengaduanScreen(navController: NavController) {
                 Spacer(modifier = Modifier.height(24.dp))
             }
         }
+    }
+}
+
+const val BATAS_FOTO = 5L * 1024 * 1024
+
+/** Ukuran file dari URI galeri (byte); 0 bila tidak diketahui. */
+fun ukuranFile(context: Context, uri: Uri): Long =
+    context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+        if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else 0L
+    } ?: 0L
+
+/** Info status akun untuk warga yang belum diverifikasi / ditolak / nonaktif. */
+@Composable
+fun StatusAkunCard(akses: Akses) {
+    val pesan = when {
+        !akses.aktif -> "Akun Anda dinonaktifkan. Hubungi kantor kelurahan."
+        !akses.siap -> "Akun Anda sedang disiapkan. Coba buka ulang aplikasi beberapa saat lagi."
+        akses.statusAkun == "ditolak" -> "Pendaftaran akun Anda ditolak Ketua RW ${akses.rw ?: ""}. Hubungi Ketua RW Anda."
+        else -> "Akun Anda menunggu verifikasi Ketua RW ${akses.rw ?: ""}. Laporan dapat dibuat setelah akun diaktifkan."
+    }
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
+    ) {
+        Text(
+            text = pesan,
+            modifier = Modifier.padding(16.dp),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onErrorContainer
+        )
     }
 }
 

@@ -23,6 +23,10 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.messaging.FirebaseMessaging
 import android.util.Log
+import android.widget.Toast
+import androidx.compose.ui.platform.LocalContext
+import com.tugas_akhir.penguaduanapp.util.Akses
+import com.tugas_akhir.penguaduanapp.util.Claims
 
 data class BottomNavItem(
     val title: String,
@@ -33,38 +37,41 @@ data class BottomNavItem(
 @Composable
 fun MainScreen(rootNavController: NavController) {
     val bottomNavController = rememberNavController()
+    val context = LocalContext.current
     val uid = FirebaseAuth.getInstance().currentUser?.uid
-    var userRole by remember { mutableStateOf("warga") }
+    var akses by remember { mutableStateOf<Akses?>(null) }
 
     LaunchedEffect(uid) {
         if (uid != null) {
-            // Fetch user role
-            FirebaseFirestore.getInstance().collection("users").document(uid).get()
-                .addOnSuccessListener { document ->
-                    userRole = document.getString("role") ?: "warga"
-                    Log.d("MainScreen", "Role detected: $userRole")
+            // Kewenangan dari custom claims (sama dengan yang dibaca Security Rules).
+            // Setelah daftar, claims dipasang Cloud Function beberapa detik kemudian, jadi ditunggu.
+            Claims.tunggu { hasil ->
+                val a = hasil ?: Akses()
+                if (a.siap && !a.aktif) {
+                    Toast.makeText(context, "Akun Anda dinonaktifkan. Hubungi kelurahan.", Toast.LENGTH_LONG).show()
+                    FirebaseAuth.getInstance().signOut()
+                    rootNavController.navigate("login") { popUpTo(0) }
+                    return@tunggu
                 }
-                .addOnFailureListener { _ ->
-                    // Fallback handled, default is warga
-                }
+                akses = a
+                Log.d("MainScreen", "Role dari claims: ${a.role}")
+            }
 
-            // Update FCM Token
+            // Update FCM Token (field yang boleh diubah pemilik menurut rules)
             FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
                 if (task.isSuccessful) {
                     val token = task.result
                     FirebaseFirestore.getInstance().collection("users").document(uid)
                         .update("fcmToken", token)
                         .addOnSuccessListener { Log.d("FCM", "Token updated in MainScreen") }
-                        .addOnFailureListener { _ ->
-                            // Ignore
-                        }
+                        .addOnFailureListener { e -> Log.w("FCM", "Gagal menyimpan token", e) }
                 }
             }
         }
     }
-    
-    // Updated logic to include "pengawas" role
-    val items = if (userRole == "petugas" || userRole == "pengawas") {
+
+    // Petugas (RT), Pengawas (RW), dan Admin (Lurah) mengelola laporan; warga melapor.
+    val items = if (akses?.isStaf == true) {
         listOf(
             BottomNavItem("Beranda", Icons.Default.Home, "home"),
             BottomNavItem("Daftar Laporan", Icons.AutoMirrored.Filled.List, "daftar_laporan"),
@@ -77,6 +84,13 @@ fun MainScreen(rootNavController: NavController) {
             BottomNavItem("Riwayat", Icons.AutoMirrored.Filled.List, "riwayat"),
             BottomNavItem("Profil", Icons.Default.Person, "profil")
         )
+    }
+
+    if (akses == null) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator()
+        }
+        return
     }
 
     Scaffold(

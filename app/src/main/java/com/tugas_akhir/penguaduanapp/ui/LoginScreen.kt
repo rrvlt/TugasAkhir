@@ -22,7 +22,8 @@ import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import androidx.navigation.compose.rememberNavController
 import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.firestore.FirebaseFirestore
+import com.tugas_akhir.penguaduanapp.util.Claims
+import com.tugas_akhir.penguaduanapp.util.pesanError
 import com.tugas_akhir.penguaduanapp.ui.theme.PenguaduanAppTheme
 
 @Composable
@@ -113,41 +114,25 @@ fun LoginScreen(navController: NavController) {
                     }
                     
                     isLoading = true
-                    FirebaseAuth.getInstance().signInWithEmailAndPassword(email, password)
-                        .addOnCompleteListener { task ->
-                            if (task.isSuccessful) {
-                                val uid = task.result?.user?.uid
-                                if (uid != null) {
-                                    FirebaseFirestore.getInstance().collection("users").document(uid)
-                                        .get()
-                                        .addOnSuccessListener { document ->
-                                            val role = document.getString("role") ?: "warga"
-                                            isLoading = false
-
-                                            // Tampilkan pesan sukses dengan role-nya
-                                            Toast.makeText(context, "Login Berhasil! Role: $role", Toast.LENGTH_SHORT).show()
-
-                                            // Langsung arahkan semua pengguna (warga maupun petugas) ke "main"
-                                            // karena MainScreen yang sekarang akan memilah menunya
-                                            navController.navigate("main") {
-                                                popUpTo("login") { inclusive = true }
-                                            }
-                                        }
-                                        .addOnFailureListener { _ ->
-                                            isLoading = false
-                                            Toast.makeText(context, "Gagal memproses: Periksa koneksi internet atau server Anda.", Toast.LENGTH_SHORT).show()
-                                        }
-                                }
-                            } else {
+                    FirebaseAuth.getInstance().signInWithEmailAndPassword(email.trim(), password)
+                        .addOnSuccessListener {
+                            // Ambil kewenangan terbaru (custom claims) sebelum masuk.
+                            Claims.tunggu { akses ->
                                 isLoading = false
-                                val exception = task.exception
-                                if (exception is com.google.firebase.auth.FirebaseAuthInvalidCredentialsException ||
-                                    exception is com.google.firebase.auth.FirebaseAuthInvalidUserException) {
-                                    Toast.makeText(context, "Email atau kata sandi salah.", Toast.LENGTH_SHORT).show()
-                                } else {
-                                    Toast.makeText(context, "Gagal memproses: Periksa koneksi internet atau server Anda.", Toast.LENGTH_SHORT).show()
+                                if (akses != null && !akses.aktif) {
+                                    FirebaseAuth.getInstance().signOut()
+                                    Toast.makeText(context, "Akun Anda dinonaktifkan. Hubungi kelurahan.", Toast.LENGTH_LONG).show()
+                                    return@tunggu
+                                }
+                                Toast.makeText(context, "Login berhasil", Toast.LENGTH_SHORT).show()
+                                navController.navigate("main") {
+                                    popUpTo("login") { inclusive = true }
                                 }
                             }
+                        }
+                        .addOnFailureListener { e ->
+                            isLoading = false
+                            Toast.makeText(context, pesanError(e), Toast.LENGTH_SHORT).show()
                         }
                 },
                 modifier = Modifier

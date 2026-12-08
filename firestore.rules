@@ -1,41 +1,170 @@
 rules_version = '2';
 
+// SIPADU — Firestore Security Rules (revisi poin 9: RBAC + wilayah RW/RT).
+// Kewenangan dibaca dari custom claims (role, rw, rt, statusAkun, aktif) yang disalin Cloud Function
+// `syncClaims` dari dokumen users/{uid}. Klien tidak bisa mengubah claims maupun field kewenangan di users.
+// Peran: warga, petugas (Ketua RT), pengawas (Ketua RW), admin (Lurah).
+// Status laporan: Menunggu → Diproses → Menunggu Verifikasi → Selesai (tolak: kembali ke Diproses).
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Helper function to get user data
-    function getUserData() {
-      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    // ---------- Helper umum ----------
+    function signedIn() { return request.auth != null; }
+    function uid() { return request.auth.uid; }
+    function tok() { return request.auth.token; }
+    function role() { return tok().get('role', ''); }
+    // Akun tidak dinonaktifkan (claim aktif == true).
+    function aktif() { return signedIn() && tok().get('aktif', false) == true; }
+    function isAdmin() { return aktif() && role() == 'admin'; }
+    function isPengawasRw(rw) { return aktif() && role() == 'pengawas' && tok().get('rw', '') == rw; }
+    function isWargaAktif() { return aktif() && role() == 'warga' && tok().get('statusAkun', '') == 'aktif'; }
+    // Boleh melakukan operasi tulis: akun aktif, dan untuk warga sudah diverifikasi Ketua RW.
+    function bisaTulis() { return aktif() && (role() != 'warga' || tok().get('statusAkun', '') == 'aktif'); }
+    // Nomor RW/RT dua digit "01"–"12". RT selalu dipasangkan dengan RW.
+    function nomorValid(x) { return x is string && x.matches('^(0[1-9]|1[0-2])$'); }
+    function teksValid(x, maks) { return x is string && x.size() > 0 && x.size() <= maks; }
+    function namaUser(u) { return get(/databases/$(database)/documents/users/$(u)).data.nama; }
+
+    // Siapa boleh membaca laporan `d`.
+    function canReadLaporan(d) {
+      return isAdmin()
+        || isPengawasRw(d.rw)
+        || (aktif() && role() == 'petugas' && d.assignedPetugasId == uid())
+        || (aktif() && role() == 'warga' && d.pelaporId == uid());
     }
 
-    // User Profile Rules
+    // ---------- users ----------
     match /users/{userId} {
-      allow read: if request.auth != null;
-      allow write: if request.auth != null && request.auth.uid == userId;
+      function isOwner() { return signedIn() && uid() == userId; }
 
+      // Pemilik; admin semua; pengawas hanya akun di RW-nya (warga dan petugas).
+      allow read: if isOwner()
+        || isAdmin()
+        || (aktif() && role() == 'pengawas' && resource.data.rw == tok().rw);
+
+      // Pendaftaran mandiri: selalu warga, menunggu verifikasi Ketua RW.
+      allow create: if isOwner()
+        && request.resource.data.keys().hasOnly(['nama', 'email', 'role', 'rw', 'rt', 'statusAkun', 'aktif'])
+        && request.resource.data.keys().hasAll(['nama', 'email', 'role', 'rw', 'rt', 'statusAkun', 'aktif'])
+        && request.resource.data.role == 'warga'
+        && request.resource.data.statusAkun == 'menunggu'
+        && request.resource.data.aktif == true
+        && nomorValid(request.resource.data.rw)
+        && nomorValid(request.resource.data.rt)
+        && teksValid(request.resource.data.nama, 100)
+        && request.resource.data.email is string;
+
+      // Pemilik hanya boleh mengubah data non-kewenangan. Peran, wilayah, statusAkun, aktif
+      // hanya diubah lewat Cloud Function/Admin SDK.
+      allow update: if isOwner()
+        && tok().get('aktif', true) != false
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['nama', 'fcmToken', 'profilePicUrl'])
+        && (!('nama' in request.resource.data) || teksValid(request.resource.data.nama, 100));
+
+      allow delete: if false;
+
+      // Data pribadi (NIK). Ditulis hanya oleh Cloud Function.
+      match /private/{docId} {
+        allow read: if isOwner() || isAdmin();
+        allow write: if false;
+      }
+
+      // Kotak notifikasi. Dibuat hanya oleh Cloud Functions.
       match /notifikasi/{notifikasiId} {
-              // Hanya izinkan baca dan update jika yang login adalah pemilik kotak surat ini
-              allow read, update, delete: if request.auth != null && request.auth.uid == userId;
-              }
+        allow read, delete: if isOwner();
+        allow update: if isOwner()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isRead']);
+        allow create: if false;
+      }
     }
 
-    // Laporan Rules
+    // Penanda keunikan NIK. Tidak pernah diakses klien.
+    match /nikIndex/{nik} {
+      allow read, write: if false;
+    }
+
+    // ---------- laporan ----------
     match /laporan/{laporanId} {
-      allow read: if request.auth != null;
-      allow create: if request.auth != null;
+      function lama() { return resource.data; }
+      function baru() { return request.resource.data; }
+      function hanyaBerubah(keys) { return baru().diff(lama()).affectedKeys().hasOnly(keys); }
+      // Petugas yang ditunjuk harus Ketua RT aktif di RW yang sama dengan laporan.
+      function petugasValid(p, rw, nama) {
+        let u = get(/databases/$(database)/documents/users/$(p)).data;
+        return u.role == 'petugas' && u.aktif == true && u.rw == rw && u.nama == nama;
+      }
+      function verifikatorLaporan() { return isAdmin() || isPengawasRw(lama().rw); }
 
-      // IZINKAN Petugas, Pengawas, atau Admin untuk update status
-      allow update: if request.auth != null && (
-        getUserData().role == 'petugas' ||
-        getUserData().role == 'pengawas' ||
-        getUserData().role == 'admin' ||
-        request.auth.uid == resource.data.pelaporId
-      );
+      allow read: if canReadLaporan(resource.data);
 
-      // Komentar Sub-collection
+      // Hanya warga aktif; rw/rt dari claims pelapor; tanpa field penugasan.
+      allow create: if isWargaAktif()
+        && baru().keys().hasOnly(['judul', 'deskripsi', 'pelaporId', 'status', 'timestamp', 'isAnonim',
+                                  'namaPelapor', 'imageUrl', 'rw', 'rt'])
+        && baru().keys().hasAll(['judul', 'deskripsi', 'pelaporId', 'status', 'timestamp', 'isAnonim',
+                                 'namaPelapor', 'imageUrl', 'rw', 'rt'])
+        && baru().pelaporId == uid()
+        && baru().status == 'Menunggu'
+        && baru().imageUrl == ''
+        && baru().rw == tok().rw
+        && baru().rt == tok().rt
+        && teksValid(baru().judul, 150)
+        && teksValid(baru().deskripsi, 5000)
+        && baru().timestamp is int
+        && ((baru().isAnonim == true && baru().namaPelapor == 'Anonim')
+            || (baru().isAnonim == false && baru().namaPelapor == namaUser(uid())));
+
+      // Satu blok per transisi; field lain tidak boleh berubah.
+      allow update: if
+        // (1) Pelapor melampirkan URL foto sekali, selama laporan masih Menunggu.
+        (isWargaAktif() && lama().pelaporId == uid() && lama().status == 'Menunggu' && lama().imageUrl == ''
+          && hanyaBerubah(['imageUrl']) && teksValid(baru().imageUrl, 2000))
+        // (2) Penunjukan Ketua RT: Menunggu → Diproses oleh Lurah atau Ketua RW wilayah laporan.
+        || (lama().status == 'Menunggu' && baru().status == 'Diproses'
+          && verifikatorLaporan()
+          && hanyaBerubah(['status', 'assignedPetugasId', 'assignedPetugasNama', 'assignedBy', 'assignedByRole', 'assignedAt'])
+          && baru().assignedBy == uid()
+          && baru().assignedByRole == role()
+          && baru().assignedAt == request.time
+          && petugasValid(baru().assignedPetugasId, lama().rw, baru().assignedPetugasNama))
+        // (3) Ketua RT yang ditunjuk mengirim hasil: Diproses → Menunggu Verifikasi.
+        || (lama().status == 'Diproses' && baru().status == 'Menunggu Verifikasi'
+          && aktif() && role() == 'petugas' && lama().assignedPetugasId == uid()
+          && hanyaBerubah(['status', 'fotoPenyelesaianUrl', 'catatanPenyelesaian'])
+          && teksValid(baru().fotoPenyelesaianUrl, 2000)
+          && teksValid(baru().catatanPenyelesaian, 2000))
+        // (4) Setujui hasil: Menunggu Verifikasi → Selesai oleh Lurah atau Ketua RW wilayah laporan.
+        || (lama().status == 'Menunggu Verifikasi' && baru().status == 'Selesai'
+          && verifikatorLaporan()
+          && hanyaBerubah(['status', 'verifiedBy', 'verifiedByRole', 'verifiedAt'])
+          && baru().verifiedBy == uid()
+          && baru().verifiedByRole == role()
+          && baru().verifiedAt == request.time)
+        // (5) Tolak hasil: Menunggu Verifikasi → Diproses (alasan dicatat mulai Prompt 4/6).
+        || (lama().status == 'Menunggu Verifikasi' && baru().status == 'Diproses'
+          && verifikatorLaporan()
+          && hanyaBerubah(['status']));
+
+      allow delete: if false;
+
+      // ---------- komentar ----------
       match /komentar/{komentarId} {
-        allow read: if request.auth != null;
-        allow create: if request.auth != null;
+        function induk() { return get(/databases/$(database)/documents/laporan/$(laporanId)).data; }
+
+        allow read: if canReadLaporan(induk());
+
+        // Identitas pengirim harus sesuai akun yang masuk (uid, role dari claims, nama dari users).
+        allow create: if bisaTulis()
+          && canReadLaporan(induk())
+          && request.resource.data.keys().hasOnly(['uidPengirim', 'namaPengirim', 'role', 'teks', 'timestamp', 'fotoProfil'])
+          && request.resource.data.keys().hasAll(['uidPengirim', 'namaPengirim', 'role', 'teks', 'timestamp'])
+          && request.resource.data.uidPengirim == uid()
+          && request.resource.data.role == role()
+          && request.resource.data.namaPengirim == namaUser(uid())
+          && teksValid(request.resource.data.teks, 1000)
+          && request.resource.data.timestamp is int;
+
+        allow update, delete: if false;
       }
     }
   }

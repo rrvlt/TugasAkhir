@@ -28,6 +28,8 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.PropertyName
 import com.google.firebase.Timestamp
+import com.tugas_akhir.penguaduanapp.util.queryLaporan
+import com.tugas_akhir.penguaduanapp.util.rememberAkses
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -46,7 +48,7 @@ fun HomeScreen(rootNavController: NavController) {
     val uid = FirebaseAuth.getInstance().currentUser?.uid
     val db = FirebaseFirestore.getInstance()
     var nama by remember { mutableStateOf("...") }
-    var role by remember { mutableStateOf("") }
+    val akses = rememberAkses()
     var notifikasiList by remember { mutableStateOf<List<Notifikasi>>(emptyList()) }
     var totalLaporan by remember { mutableIntStateOf(0) }
     var laporanSelesai by remember { mutableIntStateOf(0) }
@@ -57,39 +59,35 @@ fun HomeScreen(rootNavController: NavController) {
 
     LaunchedEffect(uid) {
         if (uid != null) {
-            // Fetch User Data
-            db.collection("users").document(uid)
-                .get()
+            db.collection("users").document(uid).get()
                 .addOnSuccessListener { document ->
                     nama = document.getString("nama") ?: "Warga"
-                    role = document.getString("role") ?: "Warga"
                 }
-                .addOnFailureListener { _ ->
-                    // Handle failure gracefully
-                }
+                .addOnFailureListener { e -> Log.w("Home", "Gagal memuat profil", e) }
+        }
+    }
 
-            // Real-time Statistics
-            db.collection("laporan")
-                .addSnapshotListener { snapshot, error ->
-                    if (error != null) {
-                        return@addSnapshotListener
-                    }
-                    if (snapshot != null) {
-                        val allLaporan = snapshot.documents
-                        if (role == "Warga") {
-                            // Only count user's own reports
-                            val myLaporan = allLaporan.filter { it.getString("uid") == uid }
-                            totalLaporan = myLaporan.size
-                            laporanSelesai = myLaporan.count { it.getString("status") == "Selesai" }
-                        } else {
-                            // Officers/Admins see global stats
-                            totalLaporan = allLaporan.size
-                            laporanSelesai = allLaporan.count { it.getString("status") == "Selesai" }
-                        }
-                    }
+    // Statistik real-time, hanya dari laporan yang boleh dibaca peran ini (lihat queryLaporan).
+    DisposableEffect(uid, akses) {
+        val a = akses
+        val reg = if (uid != null && a != null && a.siap) {
+            queryLaporan(db, uid, a).addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    Log.w("Home", "Statistik tidak dapat dimuat", error)
+                    return@addSnapshotListener
                 }
+                if (snapshot != null) {
+                    totalLaporan = snapshot.size()
+                    laporanSelesai = snapshot.documents.count { it.getString("status") == "Selesai" }
+                }
+            }
+        } else null
+        onDispose { reg?.remove() }
+    }
 
-            // Real-time Notifications
+    // Notifikasi real-time
+    DisposableEffect(uid) {
+        val reg = if (uid != null) {
             db.collection("users").document(uid).collection("notifikasi")
                 .orderBy("timestamp", Query.Direction.DESCENDING)
                 .limit(20)
@@ -104,7 +102,8 @@ fun HomeScreen(rootNavController: NavController) {
                         }
                     }
                 }
-        }
+        } else null
+        onDispose { reg?.remove() }
     }
 
     Scaffold(
@@ -234,7 +233,7 @@ fun HomeScreen(rootNavController: NavController) {
                 )
             }
 
-            if (role.equals("Petugas", ignoreCase = true) || role.equals("Pengawas", ignoreCase = true)) {
+            if (akses?.isStaf == true) {
                 Spacer(modifier = Modifier.height(16.dp))
 
                 // Statistics Section Title

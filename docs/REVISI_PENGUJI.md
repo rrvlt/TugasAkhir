@@ -14,8 +14,8 @@ Status: ⬜ belum · 🟨 sedang dikerjakan · ✅ selesai · ❓ perlu keputusa
 | 5 | Struktur DB + ERD sesuai kaidah | Basis data | Bab 3.7.5 (Gbr 3.6), 4.1.2 (Tabel 4.1–4.4) | skema Firestore | ⬜ |
 | 6 | Tipe data timestamp dokumen ↔ DB | Basis data | Bab 4.1.2, Tabel 4.2–4.4 | model data, Cloud Functions | ⬜ |
 | 7 | Verifikator pendaftaran, penunjukan petugas, riwayat ⚠️ | Aplikasi | Bab 1.4, 3.6.1, 3.7, 3.8, 4.2 | halaman admin, register, detail laporan, riwayat | ⬜ (arah sudah diputuskan) |
-| 8 | Self-assignment → **diganti penunjukan** | Aplikasi | Bab 1.4, 1.5.2, 2.1, 3.4, 3.5, 3.6.1, 3.7.2–3.7.5, 3.8.4–3.8.5, 4.1.2, U07–U08 | detail laporan, antrean, rules, Cloud Functions | ⬜ |
-| 9 | RBAC + privilege escalation | Aplikasi | Bab 2.2.3, 4.1.3 (Tabel 4.5), 5.1 poin 2, 5.2 poin 5 | `firestore.rules`, Cloud Functions | ⬜ |
+| 8 | Self-assignment → **diganti penunjukan** | Aplikasi | Bab 1.4, 1.5.2, 2.1, 3.4, 3.5, 3.6.1, 3.7.2–3.7.5, 3.8.4–3.8.5, 4.1.2, U07–U08 | detail laporan, antrean, rules, Cloud Functions | 🟨 (klaim dihapus, tunjuk sederhana via transaksi klien; sisa di Prompt 4) |
+| 9 | RBAC + privilege escalation | Aplikasi | Bab 2.2.3, 4.1.3 (Tabel 4.5), 5.1 poin 2, 5.2 poin 5 | `firestore.rules`, `storage.rules`, Cloud Functions, `tests/` | 🟨 (inti selesai; h → Prompt 2, j/l → Prompt 5) |
 | 10 | Ganti nama aplikasi → **SIPADU** | Aplikasi | Seluruh dokumen, poster, slide | `app_name`, TopAppBar, ikon, teks notifikasi (paket tetap) | ⬜ |
 
 ## Keputusan Volt (8 Des 2026)
@@ -309,12 +309,14 @@ Laporan mendapat `rw`/`rt` dari profil pelapor saat dibuat (tidak bisa diubah kl
 Status `Menunggu ACC Tugas` **dihapus** (5 status → 4 status). `approvedPengawasId` diganti `assignedBy`.
 
 **Langkah kode:**
-- [ ] Hapus tombol/aksi "Klaim Tugas" di detail laporan Petugas dan logika status `Menunggu ACC Tugas` (app, rules, Cloud Functions).
-- [ ] Antrean RW difilter `rw == rw miliknya`; antrean Lurah semua laporan dengan filter RW.
-- [ ] Halaman Pengawas (RW) dan Admin (Lurah): pada laporan `Menunggu`, tombol **Tunjuk Petugas** → dialog daftar `users` dengan `role == petugas && aktif` (untuk RW: hanya `rw` yang sama)
+- [x] Hapus tombol/aksi "Klaim Tugas" di detail laporan Petugas dan logika status `Menunggu ACC Tugas` (app, rules, Cloud Functions).
+      (Prompt 1. Sisa: warna badge status lama di Detail/Daftar/Riwayat dan migrasi data → Prompt 4.)
+- [x] Antrean RW difilter `rw == rw miliknya`; antrean Lurah semua laporan. (Filter RW/status di layar Lurah → Prompt 4.)
+- [x] Halaman Pengawas (RW) dan Admin (Lurah): pada laporan `Menunggu`, tombol **Tunjuk Petugas** → dialog daftar `users` dengan `role == petugas && aktif` (untuk RW: hanya `rw` yang sama)
       (opsional: tampilkan jumlah laporan aktif tiap petugas untuk membantu memilih).
-- [ ] Simpan penunjukan dengan **transaksi** (cek status masih `Menunggu`), agar dua pengawas tidak menunjuk bersamaan.
-- [ ] Antrean Petugas difilter `assignedPetugasId == uid` (query + rules, bukan hanya filter UI).
+- [x] Simpan penunjukan dengan **transaksi** (cek status masih `Menunggu`), agar dua pengawas tidak menunjuk bersamaan.
+      (Prompt 1: transaksi klien + rules. Prompt 4 memindahkannya ke callable `assignPetugas`.)
+- [x] Antrean Petugas difilter `assignedPetugasId == uid` (query + rules, bukan hanya filter UI).
 - [ ] Cloud Function: notifikasi ke petugas yang ditunjuk dan ke warga ("laporan Anda sedang ditangani").
 - [ ] Data uji lama berstatus `Menunggu ACC Tugas`: migrasikan ke `Menunggu` atau hapus.
 
@@ -344,7 +346,7 @@ Status `Menunggu ACC Tugas` **dihapus** (5 status → 4 status). `approvedPengaw
   petugas yang ditugaskan **tidak** termasuk penerima `onStatusUpdate`.
 - Peran `admin` tidak punya aksi apa pun di `WorkflowActionSection` (jatuh ke cabang warga).
 
-### 9. RBAC dan privilege escalation ⬜
+### 9. RBAC dan privilege escalation 🟨
 
 **Celah yang terbaca dari Tabel 4.5 (dan sebagian sudah diakui di 4.1.3):**
 
@@ -366,32 +368,49 @@ Status `Menunggu ACC Tugas` **dihapus** (5 status → 4 status). `approvedPengaw
 | n | (baru) Warga mengubah `rw`/`rt` di profil atau laporan | Laporan "pindah" ke RW lain, atau warga lolos verifikasi RW lain |
 | o | (baru) Warga mengubah `statusAkun` sendiri menjadi `aktif` | Melewati verifikasi RW |
 
-**Langkah kode:**
-- [ ] `users`: create hanya jika `role == 'warga'`; update dengan `request.resource.data.diff(resource.data).affectedKeys().hasOnly(['nama','fcmToken'])`.
-- [ ] Perubahan role dan pembuatan akun hanya lewat Cloud Function callable yang memeriksa `context.auth.token.role == 'admin'` (poin 7a);
-      gunakan **custom claims** `role` agar rules tidak perlu `get()` ke `users`. Akun `aktif == false` ditolak di rules.
-- [ ] `laporan` create: `pelaporId == request.auth.uid`, `status == 'Menunggu'`, field penugasan kosong.
-- [ ] `laporan` update: satu blok per transisi di poin 8 (peran + status lama + status baru + field yang boleh berubah):
-      Pengawas `Menunggu → Diproses` hanya mengubah `status, assignedPetugasId, assignedBy, assignedAt`;
-      Petugas hanya jika `resource.data.assignedPetugasId == request.auth.uid` dan hanya `Diproses → Menunggu Verifikasi`;
-      Pengawas `Menunggu Verifikasi → Selesai/Diproses`. Pelapor tidak boleh mengubah `status` sama sekali.
-- [ ] `laporan` read untuk Petugas: hanya laporan yang ditugaskan kepadanya (sesuaikan query antrean).
-- [ ] Penunjukan (`Menunggu → Diproses`) dan verifikasi hasil diizinkan untuk `admin` di semua laporan, dan untuk `pengawas`
-      hanya jika `resource.data.rw == request.auth.token.rw`. RT yang ditunjuk harus ber-`rw` sama (cek di transaksi/Cloud Function). Tes: RT 01 di RW 02 tidak bisa ditunjuk oleh RW 01.
-- [ ] `laporan` read: warga = miliknya; petugas = yang ditugaskan; pengawas = `rw` sama; admin = semua.
-- [ ] `laporan` create: hanya warga dengan `token.statusAkun == 'aktif'`; `rw`/`rt` harus sama dengan custom claims pelapor.
-- [ ] `users` update oleh pemilik tidak boleh menyentuh `role`, `rw`, `rt`, `statusAkun`, `aktif` (`affectedKeys().hasOnly(['nama','fcmToken'])`).
-- [ ] NIK: `users/{uid}/private/{doc}` read hanya pemilik atau admin; write hanya lewat Cloud Function; `nikIndex` deny all untuk klien.
-      Rules/Function memvalidasi `nik.matches('^[0-9]{16}$')`.
-- [ ] `komentar` create: `uidPengirim == request.auth.uid` dan `role` sama dengan role di `users`.
-- [ ] `users` read: batasi (pemilik, atau Pengawas); data publik minimal (nama) dipisah bila perlu.
-- [ ] Anonim: pindahkan `pelaporId` laporan anonim ke dokumen terpisah yang hanya terbaca Pengawas (saran 5.2 poin 5); sesuaikan query riwayat Warga.
-- [ ] **Uji rules** dengan Firebase Emulator + `@firebase/rules-unit-testing`: tiap celah a–o punya tes yang sekarang gagal dan setelah perbaikan lolos.
+**Langkah kode:** (branch `revisi/1-rbac`, 8 Des 2026)
+- [x] `users`: create hanya `role == 'warga'`, `statusAkun == 'menunggu'`, `aktif == true`, rw/rt valid, field dibatasi.
+      Update pemilik `affectedKeys().hasOnly(['nama','fcmToken','profilePicUrl'])` (`profilePicUrl` ditambahkan karena fitur foto profil sudah ada).
+- [x] **Custom claims** `role`, `rw`, `rt`, `statusAkun`, `aktif` disalin Cloud Function `syncClaims` dari `users/{uid}`; rules membaca
+      `request.auth.token`. Akun `aktif == false` ditolak untuk semua tulis; warga `statusAkun != 'aktif'` tidak bisa membuat laporan/komentar.
+- [ ] Perubahan role dan pembuatan akun lewat Cloud Function callable yang memeriksa `token.role == 'admin'` → **Prompt 5** (klien sudah tidak bisa).
+- [x] `laporan` create: warga aktif, `pelaporId == auth.uid`, `status == 'Menunggu'`, tanpa field penugasan, `imageUrl` kosong,
+      `rw`/`rt` sama dengan claims, `namaPelapor` = nama di users (atau `"Anonim"` bila anonim).
+- [x] `laporan` update: satu blok per transisi (pelapor isi `imageUrl` sekali; tunjuk; kirim hasil; setujui; tolak), field yang berubah dibatasi.
+      Pelapor tidak bisa mengubah status/penugasan/rw/rt. Delete dilarang.
+- [x] Penunjukan dan verifikasi: `admin` semua RW; `pengawas` hanya `resource.data.rw == token.rw`. Ketua RT yang ditunjuk harus
+      `role == petugas`, aktif, `rw` sama dengan laporan, dan `assignedPetugasNama` sesuai profilnya (dicek rules dengan `get()`).
+      Tes: RT 01 di RW 02 tidak bisa ditunjuk RW 01 ✔.
+- [x] `laporan` read: warga = miliknya; petugas = yang ditugaskan; pengawas = `rw` sama; admin = semua. Query di Home/Riwayat/Daftar disesuaikan.
+- [x] NIK: `users/{uid}/private/{doc}` read pemilik/admin, write ditolak untuk klien; `nikIndex` deny all.
+- [ ] Validasi `nik.matches('^[0-9]{16}$')` di Cloud Function `registerWarga` → **Prompt 5**.
+- [x] `komentar` create: `uidPengirim == auth.uid`, `role == token.role`, `namaPengirim == users.nama`, pengirim boleh membaca laporan induk;
+      `onNewComment` kini mengambil role/nama dari `users`, bukan dari komentar.
+- [x] `users` read: pemilik; pengawas untuk akun di RW-nya (warga dan petugas, dibutuhkan untuk dialog Tunjuk); admin semua.
+      Nama petugas disalin ke laporan (`assignedPetugasNama`) agar warga tidak perlu membaca profil petugas.
+- [ ] Anonim di database (`laporanPrivat`) → **Prompt 2**. Sementara: laporan anonim baru tidak lagi menyimpan nama asli, dan warga lain
+      tidak bisa membaca laporan orang lain; RT/RW/Lurah masih bisa membaca `pelaporId`.
+- [x] `storage.rules`: foto laporan `laporan/{id}/foto.jpg` hanya pelapor saat Menunggu; bukti `laporan/{id}/penyelesaian/*` hanya RT yang
+      ditunjuk saat Diproses; `profile_pics/{uid}.jpg` hanya pemilik; maks 5 MB, `image/*`; path lama hanya-baca.
+- [x] **Uji rules** (`tests/`, `npm run test:rules`): 101 tes, termasuk tes positif tiap peran. Pada rules lama **66 gagal**
+      (semua tes celah a–h, m, n, o, dan Storage); pada rules baru **98 lolos, 3 todo** (bagian h/j/l yang menunggu Prompt 2/5).
+      `npm run test:functions`: 4 tes (syncClaims, komentar ber-role palsu, notifikasi per wilayah, alur end-to-end) lolos.
+
+**Belum (dikerjakan prompt berikutnya):** callable admin + tes j (Prompt 5), validasi NIK + tes l (Prompt 5), `laporanPrivat` + tes h (Prompt 2),
+alasan penolakan dan riwayat (Prompt 4/6), penunjukan lewat Cloud Function + ganti petugas (Prompt 4).
+**Migrasi data lama sebelum deploy:** akun lama tanpa `rw`/`rt`/`statusAkun`/`aktif` dan laporan tanpa `rw`/`rt` tidak lolos rules baru
+(akun dianggap tanpa wilayah, laporan tidak terbaca RW). Perlu skrip migrasi atau hapus data uji di project asli (tanya Volt dulu).
+Deploy pertama `storage.rules` meminta izin IAM untuk rules lintas layanan (`firestore.get`).
 
 **Langkah dokumen:**
 - [ ] Bab 4.1.3: ganti Tabel 4.5 dengan matriks peran × operasi × kondisi yang baru; sertakan potongan rules.
 - [ ] Tambah subbab pengujian keamanan (akses langsung di luar UI), karena 4.2.5 dan 5.1 poin 2 menyatakan belum diuji.
 - [ ] Perbarui 5.1 poin 2 dan 5.2 poin 5 (keterbatasan yang sudah diperbaiki dihapus dari saran).
+- [ ] Bab 4.1.2 Tabel 4.1/4.2: field baru `users.rw`, `rt`, `statusAkun`, `aktif`; `laporan.rw`, `rt`, `assignedPetugasNama`, `assignedBy`,
+      `assignedByRole`, `assignedAt`, `verifiedBy`, `verifiedByRole`, `verifiedAt`; `approvedPengawasId` tidak dipakai lagi.
+- [ ] Bab 3.8 / 4.1.4: form Daftar kini memiliki pilihan RW dan RT; tombol "Ambil Tugas"/"Setujui Penugasan" diganti "Tunjuk Ketua RT".
+- [ ] Bab 4.2: tambah skenario keamanan (akses langsung) dengan hasil dari `tests/rules`; U07/U08 berubah (lihat poin 8).
+- [ ] Bab 2.2.3 / 4.1.3: jelaskan custom claims (peran disimpan di token, diset server) dan Storage Rules.
 
 **Cek kode (8 Des 2026):** `firestore.rules` (41 baris) **sama** dengan Tabel 4.5; semua celah a–i terkonfirmasi.
 - a/b: `match /users/{userId}`: `allow write: if request.auth.uid == userId` tanpa batas field → warga bisa `set`/`update` `role` sendiri.
@@ -409,6 +428,19 @@ Status `Menunggu ACC Tugas` **dihapus** (5 status → 4 status). `approvedPengaw
   cek `contentType`). Akibatnya pengguna bisa menimpa `profile_pics/{uid lain}.jpg` atau foto bukti `penyelesaian/` orang lain bila tahu path-nya.
 - **Tambahan:** Cloud Functions tidak memvalidasi apa pun (hanya trigger notifikasi); tidak ada callable.
 - Tidak ada rules unit test, emulator suite tidak dikonfigurasi di `firebase.json`, `functions/package.json` tidak punya skrip `test`.
+- Path upload Storage di kode: `laporan_fotos/{uuid}.jpg` (`PengaduanScreen.kt`, foto laporan), `penyelesaian/{uuid}.jpg`
+  (`DetailLaporanScreen.kt`, foto bukti), `profile_pics/{uid}.jpg` (`ProfilScreen.kt`, memuat UID pemilik). Path foto laporan
+  tidak memuat UID pelapor, tetapi juga tidak terikat ke laporan mana pun, sehingga rules tidak bisa memeriksa pemiliknya.
+  Tidak ada `setContentType`/metadata saat upload.
+- Query yang dijalankan akun warga terhadap `laporan`:
+  `HomeScreen` → listener seluruh koleksi `laporan` (tanpa filter, untuk statistik);
+  `RiwayatScreen` → listener `laporan.orderBy("timestamp", DESC)` seluruh koleksi, disaring `pelaporId == uid` di klien;
+  `DetailLaporanScreen` → `laporan/{id}` + `laporan/{id}/komentar.orderBy("timestamp")` untuk ID apa pun (termasuk lewat notifikasi);
+  `DaftarLaporanScreen` (seluruh koleksi) tidak tampil di menu warga tetapi rules tetap mengizinkan.
+  Akibatnya, setelah rules membatasi read per peran, query tanpa filter ini akan **ditolak** (Firestore menolak query yang
+  hasilnya mungkin melanggar rules), jadi Home dan Riwayat wajib diubah bersamaan dengan rules (Prompt 1–2).
+- Klaim tugas dan `"Menunggu ACC Tugas"` hanya ada di app (lihat Cek kode poin 8); `firestore.rules` dan `functions/index.js`
+  tidak menyebut status tertentu.
 
 ### 10. Ganti nama aplikasi ⬜
 

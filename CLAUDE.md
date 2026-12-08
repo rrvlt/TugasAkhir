@@ -39,18 +39,25 @@ Di luar cakupan (Bab 1.4): GPS/Google Maps, ekspor PDF/Excel, mode offline, iOS/
   Setiap `@Composable` layar memanggil `FirebaseFirestore/FirebaseAuth/FirebaseStorage.getInstance()` langsung,
   menyimpan state dengan `remember { mutableStateOf }`, dan memperlakukan dokumen sebagai `Map<String, Any>`.
   Navigasi: Navigation Compose dua tingkat (NavHost root di `MainActivity`: `login`, `register`, `main`, `detail/{laporanId}`;
-  NavHost bawah di `MainScreen`: `home`, `lapor`, `riwayat`, `daftar_laporan`, `profil`). Role dibaca ulang dari
-  `users/{uid}` di tiap layar (Main, Home, Detail, Riwayat, Profil), tidak disimpan terpusat.
+  NavHost bawah di `MainScreen`: `home`, `lapor`, `riwayat`, `daftar_laporan`, `profil`).
+  Sejak revisi poin 9: kewenangan dibaca dari **custom claims** lewat `util/Akses.kt` (`rememberAkses()`, `Claims.tunggu()`),
+  query laporan per peran lewat `util/LaporanQuery.kt`, pesan error lewat `util/PesanError.kt`.
 - Cloud Functions: **JavaScript** (CommonJS), satu file `functions/index.js`, API **v1** (`require("firebase-functions/v1")`)
-  dengan `firebase-functions` ^7 dan `firebase-admin` ^13, runtime Node 20. Project Firebase default: `ta-app-pengaduan` (`.firebaserc`).
+  dengan `firebase-functions` ^7 dan `firebase-admin` ^13, runtime Node 22 (`engines`; mesin pengembang memakai Node 26, emulator memberi peringatan). Project Firebase default: `ta-app-pengaduan` (`.firebaserc`).
   Ada `.eslintrc.js` (gaya Google) tetapi tidak ada skrip `lint` maupun dependensi eslint di `package.json`.
 - Perintah (Windows, dari root project; di Git Bash pakai `./gradlew`):
   - Build debug: `gradlew.bat assembleDebug` · pasang ke emulator/HP: `gradlew.bat installDebug`
   - Unit test: `gradlew.bat test` · instrumented test: `gradlew.bat connectedAndroidTest`
     (saat ini hanya contoh bawaan `ExampleUnitTest` / `ExampleInstrumentedTest`, belum ada tes nyata).
-  - Functions: `cd functions && npm install`; emulator `npm run serve` (= `firebase emulators:start --only functions`);
-    deploy `npm run deploy` (lihat aturan 10, tanya dulu). Rules: `firebase deploy --only firestore:rules,storage`.
-  - Belum ada konfigurasi emulator di `firebase.json` dan belum ada rules unit test.
+  - **Firebase CLI tidak terpasang global**; dipakai lewat `tests/node_modules` (`cd tests && npx firebase ...`).
+  - Tes (dari `tests/`, sekali `npm install`): `npm run test:rules` (Firestore + Storage rules, project `demo-sipadu`),
+    `npm run test:functions` (syncClaims, notifikasi, alur end-to-end), `npm test` (keduanya).
+  - Uji manual aplikasi: `npm run emulators` (auth, firestore, functions, storage, UI di http://127.0.0.1:4000; project
+    `ta-app-pengaduan` agar cocok dengan `google-services.json`, semua layanan diemulasi), lalu `npm run seed` (akun uji
+    `*@sipadu.test`, sandi `sipadu123`) dan `npm run aktifkan-warga -- <email>` untuk warga hasil daftar.
+  - Build **debug memakai emulator** (`BuildConfig.USE_EMULATOR`, host `10.0.2.2`); `-PuseEmulator=false` untuk project asli,
+    `-PemulatorHost=<IP>` untuk HP fisik. Build release selalu ke project asli.
+  - Deploy (aturan 10, tanya dulu): `cd tests && npx firebase deploy --only firestore:rules,firestore:indexes,storage,functions --project ta-app-pengaduan`.
 
 ## File penting yang disebut di dokumen
 
@@ -70,19 +77,23 @@ Lokasi file (dicek dari kode). Paket `com.tugas_akhir.penguaduanapp`, folder `ap
 | `MainActivity.kt` | NavHost root, izin notifikasi, simpan `fcmToken` |
 | `MyFirebaseMessagingService.kt` | FCM: `onNewToken`, `onMessageReceived`, channel `lapor_pak_notifications` |
 | `ui/LoginScreen.kt` | Login email + sandi |
-| `ui/RegisterScreen.kt` | Daftar (nama, email, sandi) → `users/{uid}` dengan `role = warga` |
-| `ui/MainScreen.kt` | Bottom navigation per peran (petugas/pengawas: Beranda, Daftar Laporan, Profil; lainnya: Beranda, Lapor, Riwayat, Profil) |
+| `ui/RegisterScreen.kt` | Daftar (nama, email, sandi, RW, RT) → `users/{uid}` dengan `role = warga`, `statusAkun = menunggu` |
+| `ui/MainScreen.kt` | Menunggu claims; bottom navigation per peran (petugas/pengawas/admin: Beranda, Daftar Laporan, Profil; warga: Beranda, Lapor, Riwayat, Profil) |
 | `ui/HomeScreen.kt` | Beranda, statistik, kotak notifikasi (`data class Notifikasi`) |
-| `ui/PengaduanScreen.kt` | Form laporan + foto (Storage `laporan_fotos/`) + opsi anonim |
-| `ui/DetailLaporanScreen.kt` | Detail, aksi alur kerja (`WorkflowActionSection`: klaim, ACC, kirim bukti, tolak, selesai), komentar |
-| `ui/DaftarLaporanScreen.kt` | Antrean Petugas/Pengawas (semua laporan) |
+| `ui/PengaduanScreen.kt` | Form laporan + foto (Storage `laporan/{id}/foto.jpg`) + opsi anonim; nonaktif bila akun belum diverifikasi |
+| `ui/DetailLaporanScreen.kt` | Detail, aksi alur kerja (`WorkflowActionSection`: tunjuk Ketua RT lewat `DialogTunjukPetugas`, kirim bukti, tolak, selesai; semua lewat transaksi), komentar |
+| `ui/DaftarLaporanScreen.kt` | Antrean per peran (RT: ditugaskan, RW: RW-nya, Lurah: semua) |
 | `ui/RiwayatScreen.kt` | Riwayat laporan Warga |
 | `ui/ProfilScreen.kt` | Profil: foto profil (Storage `profile_pics/{uid}.jpg`), ubah nama, ubah kata sandi (reauthenticate) |
 | `ui/theme/` | `PenguaduanAppTheme` (Color, Theme, Type) |
-| `functions/index.js` | `onNewComment`, `onStatusUpdate` |
+| `functions/index.js` | `syncClaims` (users → custom claims), `onNewComment`, `onStatusUpdate` |
+| `PenguaduanApplication.kt` | Menyambungkan build debug ke Firebase Emulator |
+| `util/Akses.kt`, `util/LaporanQuery.kt`, `util/PesanError.kt`, `util/Wilayah.kt` | Claims/peran, query per peran, pesan error, nomor RW/RT |
+| `ui/PilihNomor.kt` | Dropdown RW/RT |
+| `tests/rules/`, `tests/functions/`, `tests/scripts/` | Tes rules (celah a–o), tes Functions + end-to-end, seed/aktivasi emulator |
 | `firestore.rules`, `storage.rules`, `firestore.indexes.json` (kosong), `firebase.json`, `.firebaserc` | Konfigurasi Firebase di root |
 
-Tidak ada ViewModel, repository, atau folder `data/`/`model/`.
+Tidak ada ViewModel, repository, atau folder `data/`/`model/`. Folder `util/` dan `tests/` ditambahkan di revisi poin 9.
 
 ## Peran / aktor
 
@@ -206,19 +217,35 @@ Field yang ada di kode tetapi tidak di skema dokumen: `users.profilePicUrl` (Pro
 `users.fcmToken` tidak ditulis saat registrasi; diisi kemudian lewat `update` di MainActivity/MainScreen/MyFirebaseMessagingService.
 Tidak ada field riwayat perubahan status; ini terkait revisi poin 7.
 
-## Security Rules saat ini (Bab 4.1.3, Tabel 4.5)
+## Security Rules
 
-- `users`: read = terautentikasi; write = pemilik dokumen.
-- `users/notifikasi`: read/update/delete = pemilik; create tidak diizinkan dari aplikasi.
-- `laporan`: read/create = terautentikasi; update = role petugas/pengawas/admin **atau** pelapor; delete dilarang.
-- `laporan/komentar`: read/create = terautentikasi; update/delete dilarang.
+### Versi laporan 7 Des (Bab 4.1.3, Tabel 4.5) — sudah diganti di kode
 
-Kelemahan yang sudah diakui di dokumen: pemilik bisa mengubah `role` sendiri; update laporan tidak membatasi
-field atau transisi status; `pelaporId` laporan anonim terbaca semua akun. Ini inti revisi poin 9.
+- `users`: read = terautentikasi; write = pemilik dokumen. `laporan`: read/create = terautentikasi; update = petugas/pengawas/admin
+  **atau** pelapor. `komentar`: read/create = terautentikasi. Celah a–o di REVISI_PENGUJI poin 9.
+
+### Saat ini (revisi poin 9, branch `revisi/1-rbac`)
+
+Kewenangan dari custom claims (`role`, `rw`, `rt`, `statusAkun`, `aktif`) yang disalin Cloud Function `syncClaims` dari `users/{uid}`.
+Klien tidak bisa mengubah field kewenangan, jadi perubahan peran/wilayah/status akun hanya lewat Admin SDK (Console, skrip, callable Prompt 5).
+
+| Koleksi | Read | Tulis |
+|---|---|---|
+| `users/{uid}` | pemilik; Ketua RW untuk akun ber-`rw` sama; Lurah semua | create pemilik (warga, menunggu); update pemilik hanya `nama`, `fcmToken`, `profilePicUrl` |
+| `users/{uid}/private/*` | pemilik, Lurah | tidak ada (Cloud Function) |
+| `users/{uid}/notifikasi/*` | pemilik | update `isRead`, delete oleh pemilik; create tidak ada |
+| `nikIndex/*` | tidak ada | tidak ada |
+| `laporan/{id}` | warga pemilik; RT yang ditunjuk; RW wilayahnya; Lurah | create warga aktif (rw/rt dari claims); update per transisi; delete tidak ada |
+| `laporan/{id}/komentar/*` | yang boleh membaca laporan | create akun boleh-tulis, identitas sesuai akun; update/delete tidak ada |
+
+Transisi `laporan`: pelapor isi `imageUrl` sekali (Menunggu) · Menunggu→Diproses (tunjuk, RW/Lurah, RT aktif ber-`rw` sama) ·
+Diproses→Menunggu Verifikasi (RT yang ditunjuk) · Menunggu Verifikasi→Selesai/Diproses (RW wilayahnya/Lurah).
+Storage: `laporan/{id}/foto.jpg` (pelapor, Menunggu), `laporan/{id}/penyelesaian/*` (RT ditunjuk, Diproses), `profile_pics/{uid}.jpg`
+(pemilik); gambar ≤ 5 MB. Akun lama tanpa claims/`rw` tidak lolos rules baru (perlu migrasi sebelum deploy).
 
 ## Perbedaan kode ↔ dokumen (hasil cek kode, 8 Des 2026)
 
-Belum ada yang disesuaikan; keputusan ada di Volt (aturan 3).
+Baris bertanda ✅ sudah disesuaikan di kode (revisi poin 9); dokumen TA masih perlu diperbarui.
 
 | # | Dokumen / CLAUDE.md | Kode |
 |---|---|---|
@@ -226,13 +253,15 @@ Belum ada yang disesuaikan; keputusan ada di Volt (aturan 3).
 | 2 | Nama aplikasi "LaporPak!" | `app_name` = `Penguaduan App`, `rootProject.name` = `Penguaduan App`, tema `PenguaduanAppTheme`. "LaporPak!" hanya di teks UI (`LoginScreen.kt:48`, `HomeScreen.kt:115,185`) dan notifikasi (judul cadangan, channel `lapor_pak_notifications` / "LaporPak Notifications") |
 | 3 | Skema `users`: email, nama, role, fcmToken | + `profilePicUrl`; `fcmToken` tidak ditulis saat daftar |
 | 4 | Skema `komentar` | + `fotoProfil` |
-| 5 | Peran `admin` ada di rules tetapi tidak dipakai | Benar; di app `admin` jatuh ke cabang "warga" (menu Lapor/Riwayat, aksi detail khusus warga) |
-| 6 | Riwayat (U13) per Warga | `RiwayatScreen` mendengarkan **seluruh** koleksi `laporan` lalu menyaring `pelaporId == uid` di klien; cabang petugas/pengawas tidak terjangkau karena menu Riwayat tidak tampil untuk mereka |
-| 7 | Listener dilepas di `onDispose` (disebut untuk RiwayatScreen) | Benar untuk Riwayat, Profil, dan detail laporan. **Tidak** dilepas untuk komentar (`DetailLaporanScreen`), antrean (`DaftarLaporanScreen`), statistik dan notifikasi (`HomeScreen`): dipasang di `LaunchedEffect` tanpa `remove()` |
-| 8 | Statistik beranda | `HomeScreen` membandingkan `role == "Warga"` (huruf besar) padahal tersimpan `warga`, dan menyaring field `uid` yang tidak ada di laporan (seharusnya `pelaporId`). Kartu statistik hanya tampil untuk petugas/pengawas, jadi efeknya belum terlihat |
-| 9 | Notifikasi ke Pengawas | Cloud Functions mengirim ke **semua** user `role == pengawas` (status berubah, komentar warga); peran komentar diambil dari field `role` kiriman klien |
+| 5 | Peran `admin` ada di rules tetapi tidak dipakai | ✅ diperbaiki: admin (Lurah) mendapat menu staf, boleh menunjuk dan memverifikasi di semua RW. Halaman Admin → Prompt 5 |
+| 6 | Riwayat (U13) per Warga | ✅ diperbaiki: query `pelaporId == uid` di server (rules menolak query tanpa filter) |
+| 7 | Listener dilepas di `onDispose` | ✅ diperbaiki: semua listener (Detail, komentar, Daftar, Home, Riwayat, Profil) memakai `DisposableEffect` + `remove()` |
+| 8 | Statistik beranda | ✅ diperbaiki: dihitung dari query per peran (RT: tugasnya, RW: RW-nya, Lurah: semua) |
+| 9 | Notifikasi ke Pengawas | ✅ diperbaiki: ke Ketua RW wilayah laporan + Lurah (+ RT yang ditunjuk); role/nama pengirim komentar dari `users` |
 | 10 | Ubah profil: hanya nama | `ProfilScreen` juga mengganti kata sandi (reauthenticate + `updatePassword`) dan foto profil |
-| 11 | `storage.rules` tidak dibahas | Semua path: read dan write untuk siapa pun yang login, batas 20 MB, tanpa cek tipe file atau pemilik |
+| 11 | `storage.rules` tidak dibahas | ✅ diperbaiki (lihat bagian Security Rules); perlu ditambahkan ke laporan Bab 4.1.3 |
+| 12 | Klaim tugas + status `Menunggu ACC Tugas` (Bab 3.7.4) | Klaim dihapus; RW/Lurah menunjuk Ketua RT (`DialogTunjukPetugas`, transaksi). Status lama hanya tersisa di warna badge (Prompt 4) |
+| 13 | Laporan anonim menyimpan nama asli di `namaPelapor` | Laporan anonim baru menyimpan `namaPelapor = "Anonim"`; `pelaporId` masih ada (Prompt 2) |
 
 ## Aturan kerja untuk Claude
 
