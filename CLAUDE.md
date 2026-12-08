@@ -1,0 +1,264 @@
+# CLAUDE.md — SIPADU (dahulu LaporPak!), aplikasi Android pengaduan masyarakat
+
+> Draf ini disusun dari laporan TA `TA_LaporPak_Prayoga_revisi.docx` (versi 7 Desember 2026).
+> Salin ke root project Android sebagai `CLAUDE.md`. Semua yang ditandai **TODO** tidak ditemukan
+> di dokumen dan harus dilengkapi dari kode sebenarnya. Jangan anggap TODO sebagai fakta.
+
+## Konteks
+
+- Tugas Akhir S1 Teknik Informatika STTI NIIT, judul: *Rancang Bangun Aplikasi Mobile Sistem Pengaduan
+  Masyarakat Berbasis Android pada Instansi Pemerintah*.
+- Status: **major revisi dari penguji**. Daftar perubahan ada di `docs/REVISI_PENGUJI.md` (lihat bagian Revisi).
+- Nama aplikasi "LaporPak!" diganti menjadi **SIPADU** (*Sistem Informasi Pengaduan Terpadu*), revisi poin 10.
+  Penggantian nama di kode dikerjakan **paling akhir**; sampai saat itu kode masih memakai nama lama.
+  **Jangan ubah `applicationId`/package** (terikat ke registrasi Firebase dan `google-services.json`).
+- Dokumen versi 7 Des menyebut prototipe umum tanpa instansi tertentu (Bab 1.1, 1.4 poin 5). **Revisi:** objek penelitian
+  diubah ke **Kelurahan Bukit Duri** (Kecamatan Tebet, Jakarta Selatan) (keputusan Volt, 8 Des 2026).
+
+## Tujuan aplikasi (Bab 1.5.1)
+
+1. Warga mengirim pengaduan beserta foto dan memantau perkembangannya.
+2. Pembagian kewenangan Warga, Petugas, Pengawas di antarmuka, didukung Firestore Security Rules.
+3. Integrasi Firestore, Storage, Cloud Functions, dan FCM untuk bukti foto, diskusi, pembaruan status,
+   dan notifikasi otomatis.
+4. Pelaporan anonim: nama pelapor disembunyikan di antarmuka, `pelaporId` tetap dicatat.
+
+Di luar cakupan (Bab 1.4): GPS/Google Maps, ekspor PDF/Excel, mode offline, iOS/web.
+
+## Stack
+
+- Android, **Kotlin**, **Jetpack Compose**. Min. Android 8.0 (API 26) menurut kebutuhan nonfungsional (Bab 3.6.2).
+- Firebase: Authentication (email + kata sandi), Cloud Firestore, Cloud Storage, Cloud Functions, FCM.
+- Cloud Functions di region `asia-southeast2`.
+- Diuji di emulator Pixel 9 Pro (Android 17), versionName 1.0.
+- ⚠️ Kode: `minSdk = 24` (Android 7.0), bukan 26 seperti Bab 3.6.2. `targetSdk = 36`, `compileSdk` 36.1, Java 11,
+  AGP 9.1.1, Kotlin 2.2.10, Compose BOM 2026.02.01, Firebase BOM 33.0.0, Navigation Compose 2.7.7, Coil 2.6.0.
+  `firebase-database` (Realtime Database) ikut di dependensi tetapi tidak dipakai di kode.
+- Pola arsitektur (dicek dari kode, 8 Des 2026): **tanpa MVVM, tanpa repository, tanpa DI**. Tidak ada ViewModel
+  maupun kelas model/data (kecuali `data class Notifikasi` di `HomeScreen.kt` dan `BottomNavItem` di `MainScreen.kt`).
+  Setiap `@Composable` layar memanggil `FirebaseFirestore/FirebaseAuth/FirebaseStorage.getInstance()` langsung,
+  menyimpan state dengan `remember { mutableStateOf }`, dan memperlakukan dokumen sebagai `Map<String, Any>`.
+  Navigasi: Navigation Compose dua tingkat (NavHost root di `MainActivity`: `login`, `register`, `main`, `detail/{laporanId}`;
+  NavHost bawah di `MainScreen`: `home`, `lapor`, `riwayat`, `daftar_laporan`, `profil`). Role dibaca ulang dari
+  `users/{uid}` di tiap layar (Main, Home, Detail, Riwayat, Profil), tidak disimpan terpusat.
+- Cloud Functions: **JavaScript** (CommonJS), satu file `functions/index.js`, API **v1** (`require("firebase-functions/v1")`)
+  dengan `firebase-functions` ^7 dan `firebase-admin` ^13, runtime Node 20. Project Firebase default: `ta-app-pengaduan` (`.firebaserc`).
+  Ada `.eslintrc.js` (gaya Google) tetapi tidak ada skrip `lint` maupun dependensi eslint di `package.json`.
+- Perintah (Windows, dari root project; di Git Bash pakai `./gradlew`):
+  - Build debug: `gradlew.bat assembleDebug` · pasang ke emulator/HP: `gradlew.bat installDebug`
+  - Unit test: `gradlew.bat test` · instrumented test: `gradlew.bat connectedAndroidTest`
+    (saat ini hanya contoh bawaan `ExampleUnitTest` / `ExampleInstrumentedTest`, belum ada tes nyata).
+  - Functions: `cd functions && npm install`; emulator `npm run serve` (= `firebase emulators:start --only functions`);
+    deploy `npm run deploy` (lihat aturan 10, tanya dulu). Rules: `firebase deploy --only firestore:rules,storage`.
+  - Belum ada konfigurasi emulator di `firebase.json` dan belum ada rules unit test.
+
+## File penting yang disebut di dokumen
+
+| File / simbol | Fungsi |
+|---|---|
+| `RiwayatScreen.kt` | Riwayat laporan; `addSnapshotListener`, dilepas di `onDispose` via `listenerRegistration?.remove()` |
+| `MyFirebaseMessagingService.kt` | `onMessageReceived` membaca title, body, `laporanId` lalu menampilkan notifikasi |
+| `MainActivity.kt` | Membaca `laporanId` dari intent notifikasi, membuka detail laporan |
+| Cloud Function `onStatusUpdate` | Trigger `document.update` pada `laporan/{laporanId}`; jika status berubah, tulis notifikasi + kirim FCM (`sendEachForMulticast`) |
+| Cloud Function `onNewComment` | Trigger `document.create` pada `laporan/{laporanId}/komentar/{komentarId}` |
+| Firestore Security Rules | Fungsi `getUserData()` membaca `role` dari `users/{uid}` |
+
+Lokasi file (dicek dari kode). Paket `com.tugas_akhir.penguaduanapp`, folder `app/src/main/java/com/tugas_akhir/penguaduanapp/`:
+
+| File | Isi |
+|---|---|
+| `MainActivity.kt` | NavHost root, izin notifikasi, simpan `fcmToken` |
+| `MyFirebaseMessagingService.kt` | FCM: `onNewToken`, `onMessageReceived`, channel `lapor_pak_notifications` |
+| `ui/LoginScreen.kt` | Login email + sandi |
+| `ui/RegisterScreen.kt` | Daftar (nama, email, sandi) → `users/{uid}` dengan `role = warga` |
+| `ui/MainScreen.kt` | Bottom navigation per peran (petugas/pengawas: Beranda, Daftar Laporan, Profil; lainnya: Beranda, Lapor, Riwayat, Profil) |
+| `ui/HomeScreen.kt` | Beranda, statistik, kotak notifikasi (`data class Notifikasi`) |
+| `ui/PengaduanScreen.kt` | Form laporan + foto (Storage `laporan_fotos/`) + opsi anonim |
+| `ui/DetailLaporanScreen.kt` | Detail, aksi alur kerja (`WorkflowActionSection`: klaim, ACC, kirim bukti, tolak, selesai), komentar |
+| `ui/DaftarLaporanScreen.kt` | Antrean Petugas/Pengawas (semua laporan) |
+| `ui/RiwayatScreen.kt` | Riwayat laporan Warga |
+| `ui/ProfilScreen.kt` | Profil: foto profil (Storage `profile_pics/{uid}.jpg`), ubah nama, ubah kata sandi (reauthenticate) |
+| `ui/theme/` | `PenguaduanAppTheme` (Color, Theme, Type) |
+| `functions/index.js` | `onNewComment`, `onStatusUpdate` |
+| `firestore.rules`, `storage.rules`, `firestore.indexes.json` (kosong), `firebase.json`, `.firebaserc` | Konfigurasi Firebase di root |
+
+Tidak ada ViewModel, repository, atau folder `data/`/`model/`.
+
+## Peran / aktor
+
+### Kondisi saat ini (menurut dokumen)
+
+| Peran (`role`) | Kewenangan |
+|---|---|
+| `warga` | Daftar/masuk, kirim laporan (opsi anonim), lihat riwayat pribadi, komentar, terima notifikasi, sunting nama profil |
+| `petugas` | Lihat antrean, klaim tugas (self-assignment), unggah foto + catatan hasil |
+| `pengawas` | Lihat semua laporan, setujui klaim, verifikasi hasil |
+| `admin` | Ada di Security Rules tetapi tidak dipakai aplikasi |
+
+### Target revisi (keputusan Volt, 8 Des 2026)
+
+**Objek: Kelurahan Bukit Duri. Self-assignment dihapus, diganti penunjukan. Ditambah halaman Admin. Pendaftaran warga memakai NIK.
+Semua akses dibatasi per wilayah RW/RT.**
+
+| Peran (`role`) | Jabatan di kelurahan | Kewenangan baru |
+|---|---|---|
+| `warga` | Warga Bukit Duri | Daftar sendiri dengan NIK + RT/RW (selalu `role = warga`, `statusAkun = menunggu`); setelah diaktifkan Ketua RW-nya: kirim laporan (opsi anonim), riwayat, komentar |
+| `petugas` | **Ketua RT** | Hanya melihat dan menangani laporan **yang ditugaskan kepadanya**, unggah foto + catatan hasil. Tidak bisa klaim |
+| `pengawas` | **Ketua RW** | Hanya untuk **RW-nya sendiri**: mengaktifkan/menolak pendaftaran warga, menunjuk RT di RW-nya, verifikasi hasil, memantau laporan |
+| `admin` | **Lurah** | Seluruh kelurahan: membuat akun RT/RW (dan admin), ubah peran/wilayah, nonaktifkan akun, menunjuk RT mana pun, **verifikasi hasil**, memantau semua laporan |
+
+Aturan wilayah (keputusan Volt):
+- `users` punya `rw` (dan `rt` untuk warga/petugas). Laporan mendapat `rw`/`rt` dari profil pelapor saat dibuat.
+- RW hanya melihat, menunjuk, dan memverifikasi laporan dengan `laporan.rw == rw` miliknya, dan hanya menunjuk RT dengan `rw` yang sama.
+- RT hanya melihat laporan yang ditugaskan kepadanya. Lurah tidak dibatasi wilayah.
+- Pendaftaran warga **tidak** diverifikasi Lurah. Verifikasinya cukup sampai Pengawas: Ketua RW mengaktifkan akun warga di RW-nya
+  (`statusAkun`: `menunggu` → `aktif`/`ditolak`). NIK tidak dicek ke Dukcapil; hanya format dan keunikan.
+
+## Alur bisnis dan status laporan
+
+### Saat ini (Bab 3.7.4)
+
+`Menunggu` → `Menunggu ACC Tugas` (klaim Petugas) → `Diproses` (ACC Pengawas) → `Menunggu Verifikasi` → `Selesai`;
+hasil ditolak → kembali `Diproses`.
+
+### Target revisi (to-be)
+
+Nilai `status`: `Menunggu` → `Diproses` → `Menunggu Verifikasi` → `Selesai`. Status `Menunggu ACC Tugas` **dihapus**.
+
+| Dari | Ke | Oleh | Aksi / field |
+|---|---|---|---|
+| (baru) | Menunggu | Warga | Kirim laporan; `pelaporId = auth.uid` |
+| Menunggu | Diproses | Pengawas (RW, hanya RT di RW-nya) atau Admin (Lurah, RT mana pun) | Tunjuk petugas (RT): `assignedPetugasId`, `assignedBy`, `assignedByRole`, `assignedAt` |
+| Diproses | Diproses | Pengawas atau Admin | Ganti petugas (opsional): ubah `assignedPetugasId`, dicatat di riwayat |
+| Diproses | Menunggu Verifikasi | Petugas yang ditunjuk | Kirim `fotoPenyelesaianUrl` + `catatanPenyelesaian` |
+| Menunggu Verifikasi | Selesai | Pengawas (RW wilayahnya) atau Admin (Lurah) | Setujui hasil; `verifiedBy`, `verifiedByRole`, `verifiedAt` |
+| Menunggu Verifikasi | Diproses | Pengawas (RW wilayahnya) atau Admin (Lurah) | Tolak hasil + alasan |
+
+Setiap perubahan status dicatat di subkoleksi `riwayatStatus` oleh Cloud Function (revisi poin 7c).
+
+### Pembuatan akun
+
+- Warga: daftar sendiri dengan **nama, NIK, RW, RT, email, kata sandi** → `users/{uid}` dengan `role = warga`, `statusAkun = menunggu`.
+  Ketua RW di RW tersebut mengaktifkan atau menolak. Warga `menunggu`/`ditolak` bisa masuk tetapi belum bisa membuat laporan.
+  - NIK wajib **tepat 16 digit angka** (`^[0-9]{16}$`), divalidasi di form, di rules, dan di Cloud Function.
+  - NIK **unik**: satu NIK satu akun. Firestore tidak punya unique constraint, jadi pakai dokumen penanda `nikIndex/{nik}`
+    yang dibuat dalam transaksi/Cloud Function saat registrasi; jika sudah ada, pendaftaran ditolak.
+    Disarankan registrasi warga lewat Cloud Function callable agar cek NIK, buat akun, dan tulis profil terjadi di satu tempat.
+  - NIK adalah **data pribadi** (UU No. 27/2022 tentang PDP): jangan tampilkan ke RT/RW atau warga lain, jangan simpan di
+    dokumen yang terbaca semua akun, jangan tulis ke log.
+  - Ketua RW melihat nama, RT, dan NIK tersamar (mis. `3174********0001`) saat memverifikasi, bukan NIK penuh.
+- Petugas/Pengawas/Admin: dibuat dari halaman Admin melalui **Cloud Function callable** (Admin SDK `auth().createUser` +
+  tulis `users/{uid}` + set custom claim `role`, `rw`, `rt`). Jangan membuat user dari klien dengan `createUserWithEmailAndPassword`,
+  karena itu akan mengganti sesi admin yang sedang masuk.
+- Admin pertama dibuat manual (Firebase Console / skrip seed). **TODO** dokumentasikan caranya.
+  (Dicek 8 Des 2026: belum ada skrip seed di project. Akun petugas/pengawas saat ini juga tidak punya jalur pembuatan di kode;
+  `RegisterScreen` selalu menulis `role = warga`, jadi peran lain pasti diubah manual di Firestore Console.)
+
+## Skema Cloud Firestore (Bab 4.1.2)
+
+`users/{uid}` (ID = UID Firebase Auth; kata sandi tidak disimpan)
+- `email` String, `nama` String, `role` String (`warga|petugas|pengawas`), `fcmToken` String
+- Target revisi: `role` ditambah `admin`; tambah `aktif` Boolean, `createdBy` String → users, `createdAt` Timestamp;
+  `rw` String (mis. `"07"`, wajib untuk warga/petugas/pengawas), `rt` String (warga dan petugas);
+  `statusAkun` String (`menunggu|aktif|ditolak`, untuk warga), `verifiedAkunBy` String → users, `verifiedAkunAt` Timestamp.
+  Disimpan juga sebagai custom claims (`role`, `rw`, `rt`) agar rules tidak perlu `get()`.
+  Format nomor RW/RT dua digit dengan nol di depan (`"01"`–`"12"`).
+  Data wilayah Bukit Duri (dari Volt): **12 RW** (`01`–`12`), masing-masing **12 RT** (`01`–`12`), total **144 RT**.
+  - Dropdown: pilih RW dulu, lalu RT `01`–`12` di RW itu. Karena jumlahnya seragam, cukup konstanta di kode
+    (tidak perlu koleksi `wilayah`).
+  - **Nomor RT berulang di setiap RW** (RT 03 ada di RW 01 dan RW 07). Identitas RT selalu pasangan `rw` + `rt`;
+    jangan pernah mencocokkan atau memfilter hanya dengan `rt`. Untuk query/kunci bisa dipakai field gabungan `wilayahKey = "07-03"`.
+  - Satu akun petugas (Ketua RT) per pasangan `rw`+`rt`, satu akun pengawas (Ketua RW) per `rw`; Cloud Function pembuat user menolak duplikat.
+  - Data uji minimal: Lurah 1 akun; RW 01 dan RW 02 masing-masing 1 Ketua RW; RT 01 dan RT 02 di kedua RW (4 Ketua RT, untuk
+    menguji RT bernomor sama di RW berbeda); warga di beberapa RT; laporan di kedua RW.
+
+`users/{uid}/private/identitas` (baru, hanya terbaca pemilik dan admin)
+- `nik` String (16 digit)
+
+`nikIndex/{nik}` (baru, penanda keunikan; tidak terbaca klien)
+- `uid` String → users, `createdAt` Timestamp
+
+`laporan/{laporanId}`
+- `judul` String, `deskripsi` String, `isAnonim` Boolean
+- `namaPelapor` String (berisi `Anonim` jika `isAnonim == true`), `pelaporId` String → users
+- `imageUrl` String (Storage), `status` String
+- `fotoPenyelesaianUrl` String, `catatanPenyelesaian` String
+- `timestamp` **Long** (waktu pembuatan)
+- `assignedPetugasId` String → users, `approvedPengawasId` String → users
+- Target revisi: `approvedPengawasId` diganti `assignedBy` (Pengawas yang menunjuk) + `assignedAt` Timestamp;
+  tambah `assignedByRole`, `verifiedBy`, `verifiedAt`, `createdAt`, `updatedAt` (Timestamp); `verifiedByRole`; `rw`, `rt` String (disalin dari profil pelapor, tidak bisa diubah klien)
+
+`laporan/{laporanId}/riwayatStatus/{id}` (baru, ditulis Cloud Function)
+- `dariStatus`, `keStatus`, `olehUid`, `olehRole`, `catatan` String, `createdAt` Timestamp
+
+`laporan/{laporanId}/komentar/{komentarId}`
+- `uidPengirim` String → users, `namaPengirim` String, `role` String, `teks` String, `timestamp` **Long**
+
+`users/{uid}/notifikasi/{notifId}` (dibuat hanya oleh Cloud Functions / Admin SDK)
+- `title` String, `body` String, `laporanId` String → laporan, `isRead` Boolean, `timestamp` **Timestamp**
+
+⚠️ Tipe waktu tidak seragam (Long vs Timestamp); ini revisi poin 6. Satuan Long (dicek dari kode): **epoch milidetik**,
+diisi `System.currentTimeMillis()` dari jam HP (`PengaduanScreen.kt` untuk laporan, `DetailLaporanScreen.kt` untuk komentar).
+`notifikasi.timestamp` diisi `FieldValue.serverTimestamp()` di `functions/index.js` dan dibaca sebagai `com.google.firebase.Timestamp`.
+`timestamp` laporan/komentar hanya dipakai untuk `orderBy`, tidak pernah ditampilkan sebagai tanggal.
+
+Field yang ada di kode tetapi tidak di skema dokumen: `users.profilePicUrl` (ProfilScreen), `komentar.fotoProfil` (URL foto profil pengirim).
+`users.fcmToken` tidak ditulis saat registrasi; diisi kemudian lewat `update` di MainActivity/MainScreen/MyFirebaseMessagingService.
+Tidak ada field riwayat perubahan status; ini terkait revisi poin 7.
+
+## Security Rules saat ini (Bab 4.1.3, Tabel 4.5)
+
+- `users`: read = terautentikasi; write = pemilik dokumen.
+- `users/notifikasi`: read/update/delete = pemilik; create tidak diizinkan dari aplikasi.
+- `laporan`: read/create = terautentikasi; update = role petugas/pengawas/admin **atau** pelapor; delete dilarang.
+- `laporan/komentar`: read/create = terautentikasi; update/delete dilarang.
+
+Kelemahan yang sudah diakui di dokumen: pemilik bisa mengubah `role` sendiri; update laporan tidak membatasi
+field atau transisi status; `pelaporId` laporan anonim terbaca semua akun. Ini inti revisi poin 9.
+
+## Perbedaan kode ↔ dokumen (hasil cek kode, 8 Des 2026)
+
+Belum ada yang disesuaikan; keputusan ada di Volt (aturan 3).
+
+| # | Dokumen / CLAUDE.md | Kode |
+|---|---|---|
+| 1 | Min. Android 8.0 (API 26), Bab 3.6.2 | `minSdk = 24` (Android 7.0) di `app/build.gradle.kts` |
+| 2 | Nama aplikasi "LaporPak!" | `app_name` = `Penguaduan App`, `rootProject.name` = `Penguaduan App`, tema `PenguaduanAppTheme`. "LaporPak!" hanya di teks UI (`LoginScreen.kt:48`, `HomeScreen.kt:115,185`) dan notifikasi (judul cadangan, channel `lapor_pak_notifications` / "LaporPak Notifications") |
+| 3 | Skema `users`: email, nama, role, fcmToken | + `profilePicUrl`; `fcmToken` tidak ditulis saat daftar |
+| 4 | Skema `komentar` | + `fotoProfil` |
+| 5 | Peran `admin` ada di rules tetapi tidak dipakai | Benar; di app `admin` jatuh ke cabang "warga" (menu Lapor/Riwayat, aksi detail khusus warga) |
+| 6 | Riwayat (U13) per Warga | `RiwayatScreen` mendengarkan **seluruh** koleksi `laporan` lalu menyaring `pelaporId == uid` di klien; cabang petugas/pengawas tidak terjangkau karena menu Riwayat tidak tampil untuk mereka |
+| 7 | Listener dilepas di `onDispose` (disebut untuk RiwayatScreen) | Benar untuk Riwayat, Profil, dan detail laporan. **Tidak** dilepas untuk komentar (`DetailLaporanScreen`), antrean (`DaftarLaporanScreen`), statistik dan notifikasi (`HomeScreen`): dipasang di `LaunchedEffect` tanpa `remove()` |
+| 8 | Statistik beranda | `HomeScreen` membandingkan `role == "Warga"` (huruf besar) padahal tersimpan `warga`, dan menyaring field `uid` yang tidak ada di laporan (seharusnya `pelaporId`). Kartu statistik hanya tampil untuk petugas/pengawas, jadi efeknya belum terlihat |
+| 9 | Notifikasi ke Pengawas | Cloud Functions mengirim ke **semua** user `role == pengawas` (status berubah, komentar warga); peran komentar diambil dari field `role` kiriman klien |
+| 10 | Ubah profil: hanya nama | `ProfilScreen` juga mengganti kata sandi (reauthenticate + `updatePassword`) dan foto profil |
+| 11 | `storage.rules` tidak dibahas | Semua path: read dan write untuk siapa pun yang login, batas 20 MB, tanpa cek tipe file atau pemilik |
+
+## Aturan kerja untuk Claude
+
+1. **Bahasa**: jelaskan dan tulis komentar commit dalam Bahasa Indonesia. Nama field/kode ikuti yang sudah ada.
+2. **Dokumen ↔ kode harus sinkron.** Penguji memeriksa kecocokan laporan TA dengan implementasi. Setiap kali
+   mengubah skema, status, rules, atau alur, catat di `docs/REVISI_PENGUJI.md` bagian mana dari laporan (bab/tabel/gambar)
+   yang perlu diperbarui.
+3. **Jangan mengarang.** Jika perilaku kode berbeda dari dokumen, laporkan perbedaannya; jangan diam-diam
+   menyesuaikan salah satunya.
+4. Nilai `status` dan `role` adalah string yang dipakai di app, rules, dan Cloud Functions. Mengubahnya berarti
+   mengubah ketiganya sekaligus. Pertimbangkan konstanta/enum tunggal.
+5. **Keamanan ditegakkan di server**, bukan hanya di UI. Perubahan RBAC wajib tercermin di `firestore.rules`
+   (dan Cloud Functions bila perlu), dan diuji dengan Firebase Emulator / rules unit test.
+6. Penunjukan petugas dan perubahan status memakai transaksi Firestore (cek status lama sebelum menulis).
+   Operasi akun (buat user, ubah peran) hanya lewat Cloud Function dengan Admin SDK, bukan dari klien.
+   NIK tidak boleh muncul di log, notifikasi, komentar, atau layar selain profil pemilik dan halaman Admin.
+7. Jangan commit kredensial (`google-services.json` bila repo publik, service account key, token).
+8. Perubahan skema harus mempertimbangkan data uji lama (migrasi atau catatan).
+9. Setelah mengubah alur, perbarui skenario Black Box terkait (U01–U15, Bab 4.2) atau tambah skenario baru.
+10. Tanyakan dulu sebelum menghapus data di Firestore, deploy rules/functions ke project produksi, atau mengganti nama paket aplikasi.
+
+## Revisi
+
+Pekerjaan revisi dari penguji dilacak di **`docs/REVISI_PENGUJI.md`** (10 poin: 4 laporan, 2 basis data, 4 aplikasi).
+Keputusan yang sudah diambil (8 Des 2026): objek penelitian Kelurahan (Admin = Lurah, Pengawas = RW, Petugas = RT);
+self-assignment diganti penunjukan oleh Pengawas dan Admin; halaman Admin untuk membuat user; pendaftaran warga memakai NIK.
+Prioritas kode: poin 9 (RBAC + peran admin) → poin 6 (timestamp) → poin 7–8 (halaman admin, penunjukan petugas,
+riwayat status) → poin 5 (ERD, menyesuaikan hasil skema) → poin 10 (ganti nama, paling akhir).
+Perbarui kolom status di file tersebut setiap kali satu langkah selesai.
