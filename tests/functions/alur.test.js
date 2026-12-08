@@ -22,6 +22,7 @@ test("alur lengkap laporan anonim: identitas tersembunyi dari RW/RT, pelapor tet
   const wUid = cred.user.uid;
   await setDoc(doc(warga.db, "users", wUid), {
     nama: "Warga Uji", email: "warga@alur.test", role: "warga", rw: "05", rt: "03", statusAkun: "menunggu", aktif: true,
+    createdAt: serverTimestamp(),
   });
   // 2. Claims dipasang syncClaims (MainScreen menunggu dengan refresh token).
   const claims = await poll(async () => {
@@ -42,7 +43,7 @@ test("alur lengkap laporan anonim: identitas tersembunyi dari RW/RT, pelapor tet
   const {laporanId} = await warga.panggil("createLaporan", input);
   const fotoRef = ref(warga.st, `laporan/${laporanId}/foto.jpg`);
   await uploadBytes(fotoRef, new Uint8Array(2048), {contentType: "image/jpeg"});
-  await updateDoc(doc(warga.db, "laporan", laporanId), {imageUrl: await getDownloadURL(fotoRef)});
+  await updateDoc(doc(warga.db, "laporan", laporanId), {imageUrl: await getDownloadURL(fotoRef), updatedAt: serverTimestamp()});
 
   // 6. Riwayat warga: laporanPrivat miliknya, lalu laporan per ID (RiwayatScreen).
   const milik = await getDocs(query(collection(warga.db, "laporanPrivat"), where("pelaporId", "==", wUid)));
@@ -62,14 +63,14 @@ test("alur lengkap laporan anonim: identitas tersembunyi dari RW/RT, pelapor tet
   // RT 03 dari RW 06 ditolak (nomor RT sama, RW beda).
   await expect(updateDoc(rwLap, {
     status: "Diproses", assignedPetugasId: "e2eRtLain", assignedPetugasNama: "RT 03 RW 06",
-    assignedBy: "e2eRw", assignedByRole: "pengawas", assignedAt: serverTimestamp(),
+    assignedBy: "e2eRw", assignedByRole: "pengawas", assignedAt: serverTimestamp(), updatedAt: serverTimestamp(),
   })).rejects.toThrow();
   await runTransaction(rw.db, async (tx) => {
     const s = await tx.get(rwLap);
     if (s.data().status !== "Menunggu") throw new Error("status berubah");
     tx.update(rwLap, {
       status: "Diproses", assignedPetugasId: "e2eRt", assignedPetugasNama: "RT Uji",
-      assignedBy: "e2eRw", assignedByRole: "pengawas", assignedAt: serverTimestamp(),
+      assignedBy: "e2eRw", assignedByRole: "pengawas", assignedAt: serverTimestamp(), updatedAt: serverTimestamp(),
     });
   });
 
@@ -82,10 +83,11 @@ test("alur lengkap laporan anonim: identitas tersembunyi dari RW/RT, pelapor tet
   await uploadBytes(buktiRef, new Uint8Array(2048), {contentType: "image/png"});
   await updateDoc(doc(rt.db, "laporan", laporanId), {
     status: "Menunggu Verifikasi", fotoPenyelesaianUrl: await getDownloadURL(buktiRef), catatanPenyelesaian: "Sudah dipotong",
+    updatedAt: serverTimestamp(),
   });
 
   // 9. Ketua RW menyetujui.
-  await updateDoc(rwLap, {status: "Selesai", verifiedBy: "e2eRw", verifiedByRole: "pengawas", verifiedAt: serverTimestamp()});
+  await updateDoc(rwLap, {status: "Selesai", verifiedBy: "e2eRw", verifiedByRole: "pengawas", verifiedAt: serverTimestamp(), updatedAt: serverTimestamp()});
   const akhir = (await getDoc(doc(warga.db, "laporan", laporanId))).data();
   expect(akhir.status).toBe("Selesai");
   expect(akhir.imageUrl).toContain("foto.jpg");
@@ -96,4 +98,18 @@ test("alur lengkap laporan anonim: identitas tersembunyi dari RW/RT, pelapor tet
     return s.docs.map((d) => d.data()).find((n) => n.body.includes("berstatus: Selesai"));
   });
   expect(notif).not.toBeNull();
+
+  // 11. Poin 6: tidak ada field waktu bertipe Long; createdAt tidak berubah sepanjang alur.
+  const {Timestamp: AdminTs} = require("firebase-admin/firestore");
+  const dok = [
+    (await k.aDb.doc(`laporan/${laporanId}`).get()).data(),
+    ...(await k.aDb.collection(`users/${wUid}/notifikasi`).get()).docs.map((d) => d.data()),
+    (await k.aDb.doc(`users/${wUid}`).get()).data(),
+  ];
+  for (const d of dok) {
+    expect(d).not.toHaveProperty("timestamp");
+    for (const [f, v] of Object.entries(d)) if (/At$/.test(f)) expect(v).toBeInstanceOf(AdminTs);
+  }
+  expect(dok[0]).toHaveProperty("createdAt");
+  expect(dok[0]).toHaveProperty("updatedAt");
 }, 90000);

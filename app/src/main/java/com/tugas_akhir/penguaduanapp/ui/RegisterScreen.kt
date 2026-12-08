@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import androidx.navigation.compose.rememberNavController
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.tugas_akhir.penguaduanapp.ui.theme.PenguaduanAppTheme
 import com.tugas_akhir.penguaduanapp.util.Peran
@@ -174,7 +175,8 @@ fun RegisterScreen(navController: NavController) {
                                 "rw" to rw,
                                 "rt" to rt,
                                 "statusAkun" to "menunggu",
-                                "aktif" to true
+                                "aktif" to true,
+                                "createdAt" to FieldValue.serverTimestamp() // rules: == request.time
                             )
                             FirebaseFirestore.getInstance().collection("users").document(user.uid)
                                 .set(userData)

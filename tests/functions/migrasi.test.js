@@ -1,14 +1,17 @@
 // Tes skrip migrasi data lama → laporanPrivat, hanya di emulator (data format sebelum revisi).
 const path = require("path");
 const {execFileSync} = require("child_process");
+const {Timestamp} = require("firebase-admin/firestore");
 const {buatKonteks} = require("./klien");
 
 const k = buatKonteks("migrasi");
 afterAll(() => k.tutup());
 
-const jalankan = (...a) => execFileSync(process.execPath,
-    [path.join(__dirname, "..", "scripts", "migrasi-laporan-privat.js"), ...a],
+const skrip = (nama) => (...a) => execFileSync(process.execPath,
+    [path.join(__dirname, "..", "scripts", nama), ...a],
     {env: {...process.env, GCLOUD_PROJECT: "demo-sipadu"}, encoding: "utf8"});
+const jalankan = skrip("migrasi-laporan-privat.js");
+const jalankanWaktu = skrip("migrasi-waktu.js");
 
 test("migrasi memindahkan identitas pelapor, idempoten, dan dry-run tidak menulis", async () => {
   const db = k.aDb;
@@ -61,4 +64,41 @@ test("migrasi memindahkan identitas pelapor, idempoten, dan dry-run tidak menuli
 
 test("skrip menolak ke project asli tanpa --ya dan kredensial", () => {
   expect(() => jalankan("--project-asli")).toThrow();
+});
+
+test("migrasi waktu: Long → Timestamp createdAt/updatedAt, notifikasi timestamp → createdAt, idempoten", async () => {
+  const db = k.aDb;
+  await k.aAuth.createUser({uid: "wLama"});
+  await db.collection("users").doc("wLama").set({nama: "Lama", role: "warga", rw: "11", rt: "02"});
+  await db.collection("laporan").doc("tLama").set({
+    judul: "Waktu lama", status: "Selesai", rw: "11", rt: "02", timestamp: 1700000000000,
+    assignedAt: Timestamp.fromMillis(1700000100000), verifiedAt: Timestamp.fromMillis(1700000200000),
+  });
+  await db.doc("laporan/tLama/komentar/k1").set({teks: "x", timestamp: 1700000050000});
+  await db.doc("users/wLama/notifikasi/n1").set({title: "t", isRead: false, timestamp: Timestamp.fromMillis(1700000300000)});
+
+  expect(jalankanWaktu()).toContain("DRY-RUN");
+  expect((await db.doc("laporan/tLama").get()).data().timestamp).toBe(1700000000000);
+
+  jalankanWaktu("--tulis");
+  const lap = (await db.doc("laporan/tLama").get()).data();
+  expect(lap).not.toHaveProperty("timestamp");
+  expect(lap.createdAt.toMillis()).toBe(1700000000000);
+  expect(lap.updatedAt.toMillis()).toBe(1700000200000); // waktu terbaru (verifiedAt)
+  const kom = (await db.doc("laporan/tLama/komentar/k1").get()).data();
+  expect(kom).not.toHaveProperty("timestamp");
+  expect(kom.createdAt.toMillis()).toBe(1700000050000);
+  const n = (await db.doc("users/wLama/notifikasi/n1").get()).data();
+  expect(n).not.toHaveProperty("timestamp");
+  expect(n.createdAt.toMillis()).toBe(1700000300000);
+  expect((await db.doc("users/wLama").get()).data().createdAt).toBeInstanceOf(Timestamp);
+
+  const ulang = jalankanWaktu("--tulis");
+  expect(ulang).not.toContain("laporan/tLama:");
+  expect(ulang).toMatch(/komentar: 0/);
+  expect(ulang).toMatch(/notifikasi: 0/);
+});
+
+test("skrip waktu menolak ke project asli tanpa --ya dan kredensial", () => {
+  expect(() => jalankanWaktu("--project-asli")).toThrow();
 });

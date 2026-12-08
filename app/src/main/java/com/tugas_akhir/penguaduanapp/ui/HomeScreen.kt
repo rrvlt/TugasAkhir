@@ -29,6 +29,7 @@ import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.PropertyName
 import com.google.firebase.Timestamp
 import com.tugas_akhir.penguaduanapp.util.queryLaporan
+import com.tugas_akhir.penguaduanapp.util.formatWaktuSingkat
 import com.tugas_akhir.penguaduanapp.util.rememberLaporanSaya
 import com.tugas_akhir.penguaduanapp.util.rememberAkses
 import java.text.SimpleDateFormat
@@ -40,7 +41,7 @@ data class Notifikasi(
     val body: String = "",
     val laporanId: String = "",
     @get:PropertyName("isRead") @set:PropertyName("isRead") var isRead: Boolean = false,
-    val timestamp: Timestamp? = null
+    val createdAt: Timestamp? = null
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -100,7 +101,7 @@ fun HomeScreen(rootNavController: NavController) {
     DisposableEffect(uid) {
         val reg = if (uid != null) {
             db.collection("users").document(uid).collection("notifikasi")
-                .orderBy("timestamp", Query.Direction.DESCENDING)
+                .orderBy("createdAt", Query.Direction.DESCENDING)
                 .limit(20)
                 .addSnapshotListener { snapshot, error ->
                     if (error != null) {
@@ -439,9 +440,7 @@ fun StatCard(
 fun NotificationItem(notif: Notifikasi, onClick: () -> Unit, onDelete: () -> Unit) {
     val backgroundColor = if (notif.isRead) Color.Transparent else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.2f)
     val fontWeight = if (notif.isRead) FontWeight.Normal else FontWeight.Bold
-    val sdf = SimpleDateFormat("dd MMM, HH:mm", Locale("id", "ID"))
-    val date = notif.timestamp?.toDate() ?: java.util.Date()
-    val dateString = sdf.format(date)
+    val dateString = formatWaktuSingkat(notif.createdAt)
 
     Column(
         modifier = Modifier

@@ -27,6 +27,9 @@ import android.widget.Toast
 import androidx.compose.ui.platform.LocalContext
 import com.tugas_akhir.penguaduanapp.util.pesanError
 import com.tugas_akhir.penguaduanapp.util.queryLaporan
+import com.tugas_akhir.penguaduanapp.util.formatWaktu
+import com.tugas_akhir.penguaduanapp.util.waktu
+import com.tugas_akhir.penguaduanapp.util.dataPerkiraan
 import com.tugas_akhir.penguaduanapp.util.rememberLaporanSaya
 import com.tugas_akhir.penguaduanapp.util.rememberAkses
 import com.google.firebase.firestore.Query
@@ -55,7 +58,7 @@ fun RiwayatScreen(navController: NavController) {
         val a = akses
         val reg = if (uid != null && a != null && a.isStaf) {
             queryLaporan(db, uid, a)
-                ?.orderBy("timestamp", Query.Direction.DESCENDING)
+                ?.orderBy("createdAt", Query.Direction.DESCENDING)
                 ?.addSnapshotListener { snapshot, error ->
                     if (error != null) {
                         isLoadingStaf = false
@@ -64,7 +67,7 @@ fun RiwayatScreen(navController: NavController) {
                     }
                     if (snapshot != null) {
                         laporanStaf = snapshot.documents.mapNotNull { document ->
-                            document.data?.toMutableMap()?.apply { put("id", document.id) }
+                            document.dataPerkiraan()?.toMutableMap()?.apply { put("id", document.id) }
                         }
                     }
                     isLoadingStaf = false
@@ -257,6 +260,11 @@ fun LaporanCard(laporan: Map<String, Any>, onClick: () -> Unit) {
                         fontWeight = if (isAnonim) FontWeight.Medium else FontWeight.Bold
                     ),
                     modifier = Modifier.padding(top = 4.dp)
+                )
+                Text(
+                    text = "Dikirim ${formatWaktu(laporan.waktu("createdAt"))}",
+                    style = MaterialTheme.typography.labelSmall.copy(color = MaterialTheme.colorScheme.outline),
+                    modifier = Modifier.padding(top = 2.dp)
                 )
 
                 Spacer(modifier = Modifier.height(14.dp))

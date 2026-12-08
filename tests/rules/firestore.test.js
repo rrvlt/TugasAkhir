@@ -5,6 +5,7 @@ const {
   doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, addDoc, collection, query, where, serverTimestamp,
 } = require("firebase/firestore");
 const {setup, seed, db, anon, getEnv} = require("./helpers");
+const {Timestamp} = require("firebase/firestore");
 
 beforeAll(setup);
 beforeEach(seed);
@@ -13,7 +14,7 @@ afterAll(() => getEnv().cleanup());
 // Bentuk dokumen laporan versi lama (dengan pelaporId) dan versi createLaporan (tanpa pelaporId).
 const laporanBaru = (o = {}) => ({
   judul: "Sampah menumpuk", deskripsi: "Di gang 3", pelaporId: "wargaA", status: "Menunggu",
-  timestamp: Date.now(), isAnonim: false, namaPelapor: "Warga A", imageUrl: "", rw: "01", rt: "01", ...o,
+  createdAt: serverTimestamp(), updatedAt: serverTimestamp(), isAnonim: false, namaPelapor: "Warga A", imageUrl: "", rw: "01", rt: "01", ...o,
 });
 const laporanTanpaPelapor = (o = {}) => {
   const {pelaporId, ...l} = laporanBaru(o);
@@ -21,11 +22,11 @@ const laporanTanpaPelapor = (o = {}) => {
 };
 const tunjuk = (by, role, petugas = "rt0101", nama = "Ketua RT 01/01") => ({
   status: "Diproses", assignedPetugasId: petugas, assignedPetugasNama: nama,
-  assignedBy: by, assignedByRole: role, assignedAt: serverTimestamp(),
+  assignedBy: by, assignedByRole: role, assignedAt: serverTimestamp(), updatedAt: serverTimestamp(),
 });
-const setujui = (by, role) => ({status: "Selesai", verifiedBy: by, verifiedByRole: role, verifiedAt: serverTimestamp()});
+const setujui = (by, role) => ({status: "Selesai", verifiedBy: by, verifiedByRole: role, verifiedAt: serverTimestamp(), updatedAt: serverTimestamp()});
 const komentar = (uid, o = {}) => ({
-  uidPengirim: uid, namaPengirim: "Warga A", role: "warga", teks: "Halo", timestamp: Date.now(), fotoProfil: "", ...o,
+  uidPengirim: uid, namaPengirim: "Warga A", role: "warga", teks: "Halo", createdAt: serverTimestamp(), fotoProfil: "", ...o,
 });
 
 describe("[a] pemilik users tidak boleh mengubah field kewenangan", () => {
@@ -43,7 +44,7 @@ describe("[a] pemilik users tidak boleh mengubah field kewenangan", () => {
 
 describe("[b] pembuatan users/{uid} dibatasi", () => {
   const profil = (o) => ({nama: "Baru", email: "baru@uji.id", role: "warga", rw: "01", rt: "01",
-    statusAkun: "menunggu", aktif: true, ...o});
+    statusAkun: "menunggu", aktif: true, createdAt: serverTimestamp(), ...o});
   test.each(["pengawas", "petugas", "admin"])("[b] daftar langsung sebagai %s", async (role) => {
     await assertFails(setDoc(doc(getEnv().authenticatedContext("baru").firestore(), "users", "baru"), profil({role})));
   });
@@ -63,20 +64,20 @@ describe("[b] pembuatan users/{uid} dibatasi", () => {
 
 describe("[c] update laporan oleh petugas/pengawas dibatasi transisi dan field", () => {
   test("[c] petugas langsung set Selesai", async () => {
-    await assertFails(updateDoc(doc(db("rt0101"), "laporan", "LProses"), {status: "Selesai"}));
+    await assertFails(updateDoc(doc(db("rt0101"), "laporan", "LProses"), {updatedAt: serverTimestamp(), status: "Selesai"}));
   });
   test("[c] petugas mengubah judul laporan", async () => {
-    await assertFails(updateDoc(doc(db("rt0101"), "laporan", "LProses"), {judul: "Diubah"}));
+    await assertFails(updateDoc(doc(db("rt0101"), "laporan", "LProses"), {updatedAt: serverTimestamp(), judul: "Diubah"}));
   });
   test("[c] pengawas mengubah deskripsi laporan", async () => {
-    await assertFails(updateDoc(doc(db("rw01"), "laporan", "L1"), {deskripsi: "Diubah"}));
+    await assertFails(updateDoc(doc(db("rw01"), "laporan", "L1"), {updatedAt: serverTimestamp(), deskripsi: "Diubah"}));
   });
   test("[c] pengawas melompat Menunggu → Selesai", async () => {
     await assertFails(updateDoc(doc(db("rw01"), "laporan", "L1"), setujui("rw01", "pengawas")));
   });
   test("[c] petugas mengambil laporan sendiri (klaim dihapus)", async () => {
     await assertFails(updateDoc(doc(db("rt0101"), "laporan", "L1"),
-      {status: "Menunggu ACC Tugas", assignedPetugasId: "rt0101"}));
+      {updatedAt: serverTimestamp(), status: "Menunggu ACC Tugas", assignedPetugasId: "rt0101"}));
   });
   test("[c] hapus laporan", async () => {
     await assertFails(deleteDoc(doc(db("lurah"), "laporan", "L1")));
@@ -85,13 +86,13 @@ describe("[c] update laporan oleh petugas/pengawas dibatasi transisi dan field",
 
 describe("[d] pelapor tidak boleh mengubah status/penugasan", () => {
   test("[d] pelapor set status Selesai", async () => {
-    await assertFails(updateDoc(doc(db("wargaA"), "laporan", "LVerif"), {status: "Selesai"}));
+    await assertFails(updateDoc(doc(db("wargaA"), "laporan", "LVerif"), {updatedAt: serverTimestamp(), status: "Selesai"}));
   });
   test("[d] pelapor mengisi assignedPetugasId", async () => {
-    await assertFails(updateDoc(doc(db("wargaA"), "laporan", "L1"), {assignedPetugasId: "rt0101"}));
+    await assertFails(updateDoc(doc(db("wargaA"), "laporan", "L1"), {updatedAt: serverTimestamp(), assignedPetugasId: "rt0101"}));
   });
   test("[d] pelapor mengubah judul setelah dikirim", async () => {
-    await assertFails(updateDoc(doc(db("wargaA"), "laporan", "L1"), {judul: "Lain"}));
+    await assertFails(updateDoc(doc(db("wargaA"), "laporan", "L1"), {updatedAt: serverTimestamp(), judul: "Lain"}));
   });
 });
 
@@ -193,7 +194,7 @@ describe("[i] kewenangan admin (Lurah) terdefinisi", () => {
   });
   test("[i] admin tidak bisa mengirim hasil penyelesaian (jalur petugas)", async () => {
     await assertFails(updateDoc(doc(db("lurah"), "laporan", "LProses"),
-      {status: "Menunggu Verifikasi", fotoPenyelesaianUrl: "x", catatanPenyelesaian: "y"}));
+      {updatedAt: serverTimestamp(), status: "Menunggu Verifikasi", fotoPenyelesaianUrl: "x", catatanPenyelesaian: "y"}));
   });
   test("[i] admin tidak bisa mengubah role user dari klien (lewat Cloud Function di Prompt 5)", async () => {
     await assertFails(updateDoc(doc(db("lurah"), "users", "wargaA"), {role: "pengawas"}));
@@ -251,7 +252,7 @@ describe("[m] RW hanya mengelola wilayahnya", () => {
   });
   test("[m] petugas tidak ditugaskan mengirim hasil", async () => {
     await assertFails(updateDoc(doc(db("rt0102"), "laporan", "LProses"),
-      {status: "Menunggu Verifikasi", fotoPenyelesaianUrl: "x", catatanPenyelesaian: "y"}));
+      {updatedAt: serverTimestamp(), status: "Menunggu Verifikasi", fotoPenyelesaianUrl: "x", catatanPenyelesaian: "y"}));
   });
   test("[m] menunjuk akun petugas nonaktif", async () => {
     await assertFails(updateDoc(doc(db("rw01"), "laporan", "L1"), tunjuk("rw01", "pengawas", "rtNonaktif", "RT Nonaktif")));
@@ -270,7 +271,7 @@ describe("[n] wilayah tidak bisa dipindah warga", () => {
     await assertFails(addDoc(collection(db("wargaA"), "laporan"), laporanBaru({rt: "02"})));
   });
   test("[n] pelapor memindah rw laporannya", async () => {
-    await assertFails(updateDoc(doc(db("wargaA"), "laporan", "L1"), {rw: "02"}));
+    await assertFails(updateDoc(doc(db("wargaA"), "laporan", "L1"), {updatedAt: serverTimestamp(), rw: "02"}));
   });
 });
 
@@ -292,16 +293,64 @@ describe("[o] statusAkun dan akun nonaktif", () => {
   });
   test("[o] petugas nonaktif mengirim hasil", async () => {
     await getEnv().withSecurityRulesDisabled((ctx) =>
-      updateDoc(doc(ctx.firestore(), "laporan", "LProses"), {assignedPetugasId: "rtNonaktif"}));
+      updateDoc(doc(ctx.firestore(), "laporan", "LProses"), {updatedAt: serverTimestamp(), assignedPetugasId: "rtNonaktif"}));
     await assertFails(updateDoc(doc(db("rtNonaktif"), "laporan", "LProses"),
-      {status: "Menunggu Verifikasi", fotoPenyelesaianUrl: "x", catatanPenyelesaian: "y"}));
+      {updatedAt: serverTimestamp(), status: "Menunggu Verifikasi", fotoPenyelesaianUrl: "x", catatanPenyelesaian: "y"}));
+  });
+});
+
+describe("[waktu] field waktu diisi server dan createdAt tidak bisa diubah", () => {
+  const baru = () => getEnv().authenticatedContext("baru").firestore();
+  const profil = (o) => ({nama: "Baru", email: "baru@uji.id", role: "warga", rw: "01", rt: "01",
+    statusAkun: "menunggu", aktif: true, createdAt: serverTimestamp(), ...o});
+  test("[waktu] daftar tanpa createdAt", async () => {
+    const {createdAt, ...tanpa} = profil();
+    await assertFails(setDoc(doc(baru(), "users", "baru"), tanpa));
+  });
+  test("[waktu] daftar dengan createdAt dari jam HP (Timestamp atau Long)", async () => {
+    await assertFails(setDoc(doc(baru(), "users", "baru"), profil({createdAt: Timestamp.now()})));
+    await assertFails(setDoc(doc(baru(), "users", "baru"), profil({createdAt: Date.now()})));
+  });
+  test("[waktu] daftar dengan serverTimestamp() diizinkan", async () => {
+    await assertSucceeds(setDoc(doc(baru(), "users", "baru"), profil()));
+  });
+  test("[waktu] pemilik mengubah createdAt profilnya", async () => {
+    await assertFails(updateDoc(doc(db("wargaA"), "users", "wargaA"), {createdAt: serverTimestamp()}));
+  });
+  test("[waktu] transisi laporan tanpa updatedAt", async () => {
+    const {updatedAt, ...tanpa} = setujui("rw01", "pengawas");
+    await assertFails(updateDoc(doc(db("rw01"), "laporan", "LVerif"), tanpa));
+    await assertFails(updateDoc(doc(db("wargaA"), "laporan", "L1"), {imageUrl: "https://foto"}));
+  });
+  test("[waktu] transisi laporan dengan updatedAt dari jam HP / Long", async () => {
+    await assertFails(updateDoc(doc(db("rw01"), "laporan", "LVerif"), {...setujui("rw01", "pengawas"), updatedAt: Timestamp.now()}));
+    await assertFails(updateDoc(doc(db("rw01"), "laporan", "LVerif"), {...setujui("rw01", "pengawas"), updatedAt: Date.now()}));
+  });
+  test("[waktu] assignedAt/verifiedAt dari jam HP", async () => {
+    await assertFails(updateDoc(doc(db("rw01"), "laporan", "L1"),
+      {...tunjuk("rw01", "pengawas", "rt0102", "Ketua RT 02/01"), assignedAt: Timestamp.now()}));
+    await assertFails(updateDoc(doc(db("rw01"), "laporan", "LVerif"), {...setujui("rw01", "pengawas"), verifiedAt: Timestamp.now()}));
+  });
+  test.each([["wargaA", "L1"], ["rt0101", "LProses"], ["rw01", "L1"], ["lurah", "L2"]])(
+    "[waktu] %s mengubah createdAt laporan", async (uid, id) => {
+      await assertFails(updateDoc(doc(db(uid), "laporan", id), {createdAt: serverTimestamp(), updatedAt: serverTimestamp()}));
+    });
+  test("[waktu] createdAt laporan diubah bersamaan dengan transisi sah", async () => {
+    await assertFails(updateDoc(doc(db("rw01"), "laporan", "LVerif"),
+      {...setujui("rw01", "pengawas"), createdAt: serverTimestamp()}));
+  });
+  test("[waktu] pemilik mengubah createdAt notifikasi", async () => {
+    await getEnv().withSecurityRulesDisabled((ctx) =>
+      setDoc(doc(ctx.firestore(), "users", "wargaA", "notifikasi", "n1"), {title: "t", isRead: false, createdAt: Timestamp.now()}));
+    await assertFails(updateDoc(doc(db("wargaA"), "users", "wargaA", "notifikasi", "n1"), {createdAt: serverTimestamp()}));
   });
 });
 
 describe("[positif] alur normal tiap peran tetap diizinkan", () => {
   test("[positif] daftar warga baru (role warga, statusAkun menunggu)", async () => {
     await assertSucceeds(setDoc(doc(getEnv().authenticatedContext("baru").firestore(), "users", "baru"),
-      {nama: "Baru", email: "baru@uji.id", role: "warga", rw: "07", rt: "03", statusAkun: "menunggu", aktif: true}));
+      {nama: "Baru", email: "baru@uji.id", role: "warga", rw: "07", rt: "03", statusAkun: "menunggu", aktif: true,
+        createdAt: serverTimestamp()}));
   });
   test("[positif] pemilik mengubah nama, fcmToken, profilePicUrl", async () => {
     await assertSucceeds(updateDoc(doc(db("wargaA"), "users", "wargaA"), {nama: "Warga A2", fcmToken: "t2"}));
@@ -320,7 +369,7 @@ describe("[positif] alur normal tiap peran tetap diizinkan", () => {
       where("rw", "==", "01"), where("role", "==", "petugas"))));
   });
   test("[positif] pelapor mengisi imageUrl sekali setelah upload", async () => {
-    await assertSucceeds(updateDoc(doc(db("wargaA"), "laporan", "L1"), {imageUrl: "https://foto"}));
+    await assertSucceeds(updateDoc(doc(db("wargaA"), "laporan", "L1"), {updatedAt: serverTimestamp(), imageUrl: "https://foto"}));
   });
   test("[positif] pelapor membaca laporanPrivat miliknya, lalu laporan per ID (termasuk yang anonim)", async () => {
     const milik = await assertSucceeds(getDocs(query(collection(db("wargaA"), "laporanPrivat"),
@@ -345,11 +394,11 @@ describe("[positif] alur normal tiap peran tetap diizinkan", () => {
   });
   test("[positif] petugas yang ditunjuk mengirim hasil (Diproses → Menunggu Verifikasi)", async () => {
     await assertSucceeds(updateDoc(doc(db("rt0101"), "laporan", "LProses"),
-      {status: "Menunggu Verifikasi", fotoPenyelesaianUrl: "https://bukti", catatanPenyelesaian: "Sudah ditambal"}));
+      {updatedAt: serverTimestamp(), status: "Menunggu Verifikasi", fotoPenyelesaianUrl: "https://bukti", catatanPenyelesaian: "Sudah ditambal"}));
   });
   test("[positif] RW memverifikasi: setujui dan tolak", async () => {
     await assertSucceeds(updateDoc(doc(db("rw01"), "laporan", "LVerif"), setujui("rw01", "pengawas")));
-    await assertSucceeds(updateDoc(doc(db("rw02"), "laporan", "L2Verif"), {status: "Diproses"}));
+    await assertSucceeds(updateDoc(doc(db("rw02"), "laporan", "L2Verif"), {updatedAt: serverTimestamp(), status: "Diproses"}));
   });
   test("[positif] Lurah memverifikasi di RW mana pun", async () => {
     await assertSucceeds(updateDoc(doc(db("lurah"), "laporan", "L2Verif"), setujui("lurah", "admin")));

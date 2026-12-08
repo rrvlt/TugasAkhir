@@ -34,6 +34,10 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.functions.FirebaseFunctions
+import com.tugas_akhir.penguaduanapp.util.formatWaktu
+import com.tugas_akhir.penguaduanapp.util.formatWaktuSingkat
+import com.tugas_akhir.penguaduanapp.util.waktu
+import com.tugas_akhir.penguaduanapp.util.dataPerkiraan
 import com.tugas_akhir.penguaduanapp.REGION_FUNCTIONS
 import com.google.firebase.firestore.Query
 import com.google.firebase.storage.FirebaseStorage
@@ -100,7 +104,7 @@ fun DetailLaporanScreen(navController: NavController, laporanId: String) {
                 return@addSnapshotListener
             }
             if (snapshot != null && snapshot.exists()) {
-                laporan = snapshot.data
+                laporan = snapshot.dataPerkiraan()
             }
             isLoading = false
         }
@@ -111,11 +115,11 @@ fun DetailLaporanScreen(navController: NavController, laporanId: String) {
     DisposableEffect(laporanId) {
         val listener = db.collection("laporan").document(laporanId)
             .collection("komentar")
-            .orderBy("timestamp", Query.Direction.ASCENDING)
+            .orderBy("createdAt", Query.Direction.ASCENDING)
             .addSnapshotListener { snapshots, e ->
                 if (e != null) return@addSnapshotListener
                 if (snapshots != null) {
-                    komentarList = snapshots.documents.map { it.data ?: emptyMap() }
+                    komentarList = snapshots.documents.map { it.dataPerkiraan() ?: emptyMap() }
                 }
             }
         onDispose { listener.remove() }
@@ -138,7 +142,8 @@ fun DetailLaporanScreen(navController: NavController, laporanId: String) {
             if (statusSekarang != statusLama) {
                 throw StatusBerubahException("Status laporan sudah berubah menjadi \"$statusSekarang\". Tindakan dibatalkan.")
             }
-            tx.update(ref, perubahan)
+            // updatedAt selalu waktu server (rules: updatedAt == request.time di setiap transisi).
+            tx.update(ref, perubahan + ("updatedAt" to FieldValue.serverTimestamp()))
             null
         }.addOnSuccessListener {
             sedangMemproses = false
@@ -305,6 +310,20 @@ fun DetailLaporanScreen(navController: NavController, laporanId: String) {
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    // Jejak waktu (Timestamp server, ditampilkan WIB).
+                    val jejakWaktu = listOfNotNull(
+                        "Dikirim" to data.waktu("createdAt"),
+                        data.waktu("assignedAt")?.let { "Ditunjuk" to it },
+                        data.waktu("verifiedAt")?.let { "Diverifikasi" to it },
+                        data.waktu("updatedAt")?.let { "Terakhir diperbarui" to it }
+                    )
+                    jejakWaktu.forEach { (label, ts) ->
+                        Text(
+                            text = "$label: ${formatWaktu(ts)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.outline
+                        )
+                    }
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(
                         text = deskripsi,
@@ -672,6 +691,7 @@ fun CommentItem(comment: Map<String, Any>) {
     val teks = comment["teks"] as? String ?: ""
     val fotoProfil = comment["fotoProfil"] as? String ?: ""
     val isPelapor = comment["isPelapor"] == true
+    val waktuKomentar = formatWaktuSingkat(comment.waktu("createdAt"))
 
     Row(
         modifier = Modifier
@@ -733,6 +753,9 @@ fun CommentItem(comment: Map<String, Any>) {
                 }
             }
             Text(text = teks, style = MaterialTheme.typography.bodyMedium)
+            if (waktuKomentar.isNotEmpty()) {
+                Text(text = waktuKomentar, fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+            }
         }
     }
 }

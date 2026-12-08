@@ -17,7 +17,7 @@ async function simpanRiwayatNotifikasi(uid, title, body, laporanId) {
       body: body,
       laporanId: laporanId,
       isRead: false,
-      timestamp: FieldValue.serverTimestamp(),
+      createdAt: FieldValue.serverTimestamp(),
     });
   } catch (error) {
     console.error("Gagal menyimpan notifikasi untuk UID:", uid, error);
@@ -126,12 +126,13 @@ exports.createLaporan = functions.region(REGION).https.onCall(async (data, conte
     judul: judul,
     deskripsi: deskripsi,
     status: "Menunggu",
-    timestamp: Date.now(),
     isAnonim: isAnonim,
     namaPelapor: isAnonim ? "Anonim" : nama,
     imageUrl: "",
     rw: token.rw,
     rt: token.rt,
+    createdAt: FieldValue.serverTimestamp(),
+    updatedAt: FieldValue.serverTimestamp(),
   });
   batch.set(db().collection("laporanPrivat").doc(ref.id), {
     pelaporId: uid,
@@ -173,7 +174,7 @@ exports.kirimKomentar = functions.region(REGION).https.onCall(async (data, conte
     namaPengirim: anonim ? "Pelapor (Anonim)" : (p.nama || "Pengguna"),
     role: token.role,
     teks: teks,
-    timestamp: Date.now(),
+    createdAt: FieldValue.serverTimestamp(),
     fotoProfil: anonim ? "" : (p.profilePicUrl || ""),
     isPelapor: isPelapor,
   };

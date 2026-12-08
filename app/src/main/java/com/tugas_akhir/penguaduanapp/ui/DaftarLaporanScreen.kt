@@ -21,6 +21,9 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.tugas_akhir.penguaduanapp.util.pesanError
 import com.tugas_akhir.penguaduanapp.util.queryLaporan
+import com.tugas_akhir.penguaduanapp.util.formatWaktu
+import com.tugas_akhir.penguaduanapp.util.waktu
+import com.tugas_akhir.penguaduanapp.util.dataPerkiraan
 import com.tugas_akhir.penguaduanapp.util.rememberAkses
 import com.google.firebase.firestore.Query
 
@@ -39,7 +42,7 @@ fun DaftarLaporanScreen(navController: NavController) {
         val a = akses
         val reg = if (uid != null && a != null) {
             queryLaporan(FirebaseFirestore.getInstance(), uid, a)
-                ?.orderBy("timestamp", Query.Direction.DESCENDING)
+                ?.orderBy("createdAt", Query.Direction.DESCENDING)
                 ?.addSnapshotListener { snapshots, e ->
                     if (e != null) {
                         pesanGagal = pesanError(e)
@@ -48,7 +51,7 @@ fun DaftarLaporanScreen(navController: NavController) {
                     }
                     if (snapshots != null) {
                         laporanList = snapshots.documents.map { doc ->
-                            val data = doc.data?.toMutableMap() ?: mutableMapOf()
+                            val data = doc.dataPerkiraan()?.toMutableMap() ?: mutableMapOf()
                             data["id"] = doc.id
                             data
                         }
@@ -225,6 +228,12 @@ fun LaporanOfficerCard(laporan: Map<String, Any>, onClick: () -> Unit) {
                         )
                     }
                 }
+
+                Text(
+                    text = "Dikirim ${formatWaktu(laporan.waktu("createdAt"))}",
+                    style = MaterialTheme.typography.labelSmall.copy(color = MaterialTheme.colorScheme.outline),
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
 
                 Text(
                     text = deskripsi,

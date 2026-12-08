@@ -55,7 +55,9 @@ async function main() {
 
     if (d.pelaporId) {
       if (!priv.exists) {
-        const createdAt = typeof d.timestamp === "number" ? Timestamp.fromMillis(d.timestamp) : FieldValue.serverTimestamp();
+        // Waktu laporan: createdAt (Timestamp, skema baru) atau timestamp (Long epoch ms, skema lama).
+        const createdAt = d.createdAt instanceof Timestamp ? d.createdAt :
+          typeof d.timestamp === "number" ? Timestamp.fromMillis(d.timestamp) : FieldValue.serverTimestamp();
         batch.set(privRef, {pelaporId: d.pelaporId, createdAt});
         ringkas.laporanPrivat++;
         catatan.push("buat laporanPrivat");

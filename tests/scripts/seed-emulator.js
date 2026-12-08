@@ -35,7 +35,7 @@ async function main() {
       if (e.code !== "auth/uid-already-exists") throw e;
     }
     const {uid, ...profil} = u;
-    await db.collection("users").doc(uid).set({...profil, email});
+    await db.collection("users").doc(uid).set({...profil, email, createdAt: Timestamp.now()});
     await auth.setCustomUserClaims(uid, claimsDari(u));
   }
   const byUid = Object.fromEntries(USERS.map((u) => [u.uid, u]));
@@ -47,7 +47,8 @@ async function main() {
     await db.collection("laporan").doc(l.id).set({
       judul: l.judul, deskripsi: l.deskripsi,
       namaPelapor: l.isAnonim ? "Anonim" : p.nama, isAnonim: l.isAnonim,
-      status: "Menunggu", imageUrl: "", rw: p.rw, rt: p.rt, timestamp: t,
+      status: "Menunggu", imageUrl: "", rw: p.rw, rt: p.rt,
+      createdAt: Timestamp.fromMillis(t), updatedAt: Timestamp.fromMillis(t),
     });
     await db.collection("laporanPrivat").doc(l.id).set({pelaporId: l.pelapor, createdAt: Timestamp.fromMillis(t)});
   }

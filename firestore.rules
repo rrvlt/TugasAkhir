@@ -48,8 +48,9 @@ service cloud.firestore {
 
       // Pendaftaran mandiri: selalu warga, menunggu verifikasi Ketua RW.
       allow create: if isOwner()
-        && request.resource.data.keys().hasOnly(['nama', 'email', 'role', 'rw', 'rt', 'statusAkun', 'aktif'])
-        && request.resource.data.keys().hasAll(['nama', 'email', 'role', 'rw', 'rt', 'statusAkun', 'aktif'])
+        && request.resource.data.keys().hasOnly(['nama', 'email', 'role', 'rw', 'rt', 'statusAkun', 'aktif', 'createdAt'])
+        && request.resource.data.keys().hasAll(['nama', 'email', 'role', 'rw', 'rt', 'statusAkun', 'aktif', 'createdAt'])
+        && request.resource.data.createdAt == request.time
         && request.resource.data.role == 'warga'
         && request.resource.data.statusAkun == 'menunggu'
         && request.resource.data.aktif == true
@@ -98,7 +99,12 @@ service cloud.firestore {
     match /laporan/{laporanId} {
       function lama() { return resource.data; }
       function baru() { return request.resource.data; }
-      function hanyaBerubah(keys) { return baru().diff(lama()).affectedKeys().hasOnly(keys); }
+      // Field yang boleh berubah, ditambah updatedAt yang wajib diisi waktu server (serverTimestamp).
+      // createdAt tidak pernah ada di daftar, jadi tidak bisa diubah siapa pun.
+      function hanyaBerubah(keys) {
+        return baru().diff(lama()).affectedKeys().hasOnly(keys.concat(['updatedAt']))
+          && baru().updatedAt == request.time;
+      }
       // Petugas yang ditunjuk harus Ketua RT aktif di RW yang sama dengan laporan.
       function petugasValid(p, rw, nama) {
         let u = get(/databases/$(database)/documents/users/$(p)).data;

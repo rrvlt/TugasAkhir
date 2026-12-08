@@ -3,7 +3,9 @@
 const fs = require("fs");
 const path = require("path");
 const {initializeTestEnvironment} = require("@firebase/rules-unit-testing");
-const {doc, setDoc} = require("firebase/firestore");
+const {doc, setDoc, Timestamp} = require("firebase/firestore");
+
+const WAKTU = Timestamp.fromMillis(1765000000000);
 
 const PROJECT_ID = "demo-sipadu";
 
@@ -27,7 +29,7 @@ const USERS = {
 };
 
 const base = (o) => ({
-  judul: "Jalan rusak", deskripsi: "Berlubang", timestamp: 1765000000000,
+  judul: "Jalan rusak", deskripsi: "Berlubang", createdAt: WAKTU, updatedAt: WAKTU,
   imageUrl: "", fotoPenyelesaianUrl: "", catatanPenyelesaian: "", ...o,
 });
 
@@ -65,22 +67,22 @@ async function seed() {
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
     const db = ctx.firestore();
     for (const [uid, u] of Object.entries(USERS)) {
-      await setDoc(doc(db, "users", uid), {...u, fcmToken: "tok-" + uid});
+      await setDoc(doc(db, "users", uid), {...u, fcmToken: "tok-" + uid, createdAt: WAKTU});
     }
     await setDoc(doc(db, "users", "wargaA", "private", "identitas"), {nik: "3174000000000001"});
     await setDoc(doc(db, "nikIndex", "3174000000000001"), {uid: "wargaA"});
     for (const [id, l] of Object.entries(LAPORAN)) {
       await setDoc(doc(db, "laporan", id), l);
-      await setDoc(doc(db, "laporanPrivat", id), {pelaporId: PELAPOR[id], createdAt: new Date()});
+      await setDoc(doc(db, "laporanPrivat", id), {pelaporId: PELAPOR[id], createdAt: WAKTU});
     }
     await setDoc(doc(db, "laporan", "L1", "komentar", "k1"), {
-      uidPengirim: "wargaA", namaPengirim: "Warga A", role: "warga", teks: "Tolong", timestamp: 1765000000001,
+      uidPengirim: "wargaA", namaPengirim: "Warga A", role: "warga", teks: "Tolong", createdAt: Timestamp.fromMillis(1765000000001),
       isPelapor: true,
     });
     await setDoc(doc(db, "laporan", "L1", "komentarPrivat", "k1"), {uidPengirim: "wargaA"});
     // Komentar pelapor pada laporan anonim: tanpa UID di dokumen publik.
     await setDoc(doc(db, "laporan", "LAnon", "komentar", "ka"), {
-      namaPengirim: "Pelapor (Anonim)", role: "warga", teks: "Mohon dicek", timestamp: 1765000000002,
+      namaPengirim: "Pelapor (Anonim)", role: "warga", teks: "Mohon dicek", createdAt: Timestamp.fromMillis(1765000000002),
       fotoProfil: "", isPelapor: true,
     });
     await setDoc(doc(db, "laporan", "LAnon", "komentarPrivat", "ka"), {uidPengirim: "wargaA"});

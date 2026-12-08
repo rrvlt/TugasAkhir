@@ -12,7 +12,7 @@ Status: ⬜ belum · 🟨 sedang dikerjakan · ✅ selesai · ❓ perlu keputusa
 | 3 | PIECES berdasar kondisi nyata instansi | Laporan | Bab 3.2, 3.5 (Tabel 3.1), 1.4 poin 5 | – | ❓ |
 | 4 | Proses bisnis as-is/to-be, use case as-is | Laporan | Bab 3.4, 3.7.2, 3.7.3 | – | ⬜ |
 | 5 | Struktur DB + ERD sesuai kaidah | Basis data | Bab 3.7.5 (Gbr 3.6), 4.1.2 (Tabel 4.1–4.4) | skema Firestore | ⬜ |
-| 6 | Tipe data timestamp dokumen ↔ DB | Basis data | Bab 4.1.2, Tabel 4.2–4.4 | model data, Cloud Functions | ⬜ |
+| 6 | Tipe data timestamp dokumen ↔ DB | Basis data | Bab 4.1.2, Tabel 4.2–4.4 | model data, Cloud Functions | 🟨 (kode selesai di `revisi/3-timestamp`; dokumen belum) |
 | 7 | Verifikator pendaftaran, penunjukan petugas, riwayat ⚠️ | Aplikasi | Bab 1.4, 3.6.1, 3.7, 3.8, 4.2 | halaman admin, register, detail laporan, riwayat | ⬜ (arah sudah diputuskan) |
 | 8 | Self-assignment → **diganti penunjukan** | Aplikasi | Bab 1.4, 1.5.2, 2.1, 3.4, 3.5, 3.6.1, 3.7.2–3.7.5, 3.8.4–3.8.5, 4.1.2, U07–U08 | detail laporan, antrean, rules, Cloud Functions | 🟨 (klaim dihapus, tunjuk sederhana via transaksi klien; sisa di Prompt 4) |
 | 9 | RBAC + privilege escalation | Aplikasi | Bab 2.2.3, 4.1.3 (Tabel 4.5), 5.1 poin 2, 5.2 poin 5 | `firestore.rules`, `storage.rules`, Cloud Functions, `tests/` | 🟨 (inti selesai, h anonim penuh selesai di Prompt 2; j/l → Prompt 5) |
@@ -180,22 +180,83 @@ Firestore bersifat NoSQL, tetapi penguji meminta notasi ERD.
 - Denormalisasi yang perlu dijelaskan: `laporan.namaPelapor`, `komentar.namaPengirim`, `komentar.role`, `komentar.fotoProfil`
   (semuanya disalin saat menulis, tidak diperbarui bila profil berubah).
 
-### 6. Tipe data waktu — cocokkan dokumen dengan implementasi ⬜
+### 6. Tipe data waktu — cocokkan dokumen dengan implementasi 🟨
 
 **Kondisi sekarang (Bab 4.1.2):** `laporan.timestamp` dan `komentar.timestamp` bertipe **Long**, `notifikasi.timestamp`
 bertipe **Timestamp**. Tidak ada field waktu perubahan status. Satuan Long (ms/detik) tidak disebut.
 
-**Langkah kode:**
-- [ ] Cek di kode: tipe sebenarnya di model data Kotlin, di penulisan dokumen, dan di Cloud Functions. Catat temuan di sini.
-- [ ] Rekomendasi: seragamkan ke Firestore **`Timestamp`** dengan `FieldValue.serverTimestamp()` (waktu server, tidak bergantung jam HP).
-      Nama field disarankan: `createdAt`, `updatedAt` (laporan), `createdAt` (komentar, notifikasi, riwayat status).
-- [ ] Tambah waktu perubahan status (lihat poin 7, `riwayatStatus`) dan `updatedAt` pada laporan.
-- [ ] Migrasi data uji lama (Long → Timestamp) atau hapus data uji; sesuaikan query `orderBy`.
-- [ ] Sesuaikan tampilan (format tanggal) di detail, riwayat, komentar, notifikasi.
+**Langkah kode:** (branch `revisi/3-timestamp`, 8 Des 2026)
+- [x] Cek di kode: tipe sebenarnya di model data Kotlin, di penulisan dokumen, dan di Cloud Functions (lihat "Cek kode" di bawah).
+- [x] Diseragamkan ke Firestore **`Timestamp`** waktu server. Tidak ada lagi field `timestamp` maupun waktu bertipe Long:
+      - `laporan.createdAt`, `laporan.updatedAt`: diisi `createLaporan` (Admin SDK `FieldValue.serverTimestamp()`).
+      - `komentar.createdAt`: diisi `kirimKomentar`.
+      - `notifikasi.createdAt`: diisi Cloud Functions.
+      - `users.createdAt`: diisi klien saat daftar dengan `FieldValue.serverTimestamp()`.
+      - `assignedAt`, `verifiedAt`: sudah `serverTimestamp()` sejak poin 9.
+      - `laporanPrivat.createdAt`, `komentarPrivat.createdAt`: sudah Timestamp (Prompt 2).
+      - `verifiedAkunAt` disiapkan di skema untuk Prompt 5.
+- [x] Rules:
+      - `users` create mewajibkan `createdAt == request.time`.
+      - Setiap transisi `laporan` mewajibkan `updatedAt == request.time` (helper `hanyaBerubah` selalu menambahkan `updatedAt`).
+      - `createdAt` tidak pernah ada di daftar field yang boleh berubah, jadi tidak bisa diubah siapa pun, termasuk Lurah.
+      - `assignedAt`/`verifiedAt == request.time` (sejak poin 9).
+      - Waktu dari jam HP (`Timestamp.now()` atau Long) ditolak.
+- [x] `updatedAt` pada laporan: setiap transisi status dan pengisian `imageUrl` memperbaruinya. `ubahStatus` di `DetailLaporanScreen`
+      menambahkannya otomatis. Riwayat perubahan status per kejadian tetap di poin 7 (`riwayatStatus`, Prompt 6).
+- [x] Query: `orderBy("timestamp")` → `orderBy("createdAt")` di:
+      - `DaftarLaporanScreen` dan `RiwayatScreen` (DESC);
+      - `DetailLaporanScreen` untuk komentar (ASC);
+      - `HomeScreen` untuk notifikasi (DESC);
+      - `util/LaporanSaya.kt` (`laporanPrivat`, DESC).
+
+      Indeks komposit `rw`/`assignedPetugasId` + `createdAt DESC`.
+- [x] Tampilan: `util/Waktu.kt` memformat semua tanggal di zona **Asia/Jakarta (WIB)** dengan format Indonesia, contoh `8 Des 2026, 14.30 WIB`
+      (`SimpleDateFormat` + `Locale("id","ID")`; tidak memakai `java.time` karena minSdk 24). Tanggal tampil di:
+      - kartu Riwayat dan Daftar ("Dikirim …");
+      - Detail: Dikirim, Ditunjuk, Diverifikasi, Terakhir diperbarui;
+      - tiap komentar;
+      - notifikasi (sebelumnya mengikuti zona HP).
+
+      Snapshot dibaca dengan `ServerTimestampBehavior.ESTIMATE` agar tidak muncul null sesaat setelah menulis.
+- [x] `data class Notifikasi`: `timestamp` → `createdAt: Timestamp?`.
+- [x] Migrasi data uji lama: `tests/scripts/migrasi-waktu.js`.
+      - `laporan.timestamp` (Long) → `createdAt`; `updatedAt` diisi waktu terbaru dari createdAt/assignedAt/verifiedAt.
+      - `komentar.timestamp` → `createdAt`; `notifikasi.timestamp` → `createdAt`.
+      - `users.createdAt` diisi dari waktu pembuatan akun di Firebase Auth.
+      - Field `timestamp` dihapus.
+      - Default dry-run, terkunci ke emulator, idempoten. Sudah diuji otomatis di emulator; **belum dijalankan ke project asli**.
+      - Urutan ke project asli: `migrasi-laporan-privat.js` dulu, lalu `migrasi-waktu.js`.
+- [x] Tes:
+      - `npm run test:rules`: **121 lolos, 2 todo**, termasuk 13 tes `[waktu]`. Pada rules Prompt 2 tes yang sama: 10 gagal (kewajiban
+        `createdAt`/`updatedAt` waktu server belum ada; larangan mengubah `createdAt` sebenarnya sudah berlaku lewat daftar field).
+      - `npm run test:functions`: **22 lolos**, termasuk `waktu.test.js`: tipe Timestamp tanpa Long; urutan laporan DESC, komentar ASC,
+        dan notifikasi DESC lewat query yang sama dengan aplikasi; migrasi waktu.
+
+**Tipe data final untuk Tabel 4.1–4.4** (field waktu; field lain sesuai poin 5/9 dan Prompt 2):
+
+| Tabel | Koleksi | Field | Tipe | Diisi oleh | Keterangan |
+|---|---|---|---|---|---|
+| 4.1 | `users` | `createdAt` | Timestamp | klien, `serverTimestamp()` (rules: `== request.time`) | Waktu pendaftaran; tidak bisa diubah |
+| 4.1 | `users` | `verifiedAkunAt` | Timestamp | Cloud Function (Prompt 5) | Waktu Ketua RW mengaktifkan/menolak akun |
+| 4.2 | `laporan` | `createdAt` | Timestamp | Cloud Function `createLaporan` | Waktu laporan dikirim; dasar urutan daftar; tidak bisa diubah |
+| 4.2 | `laporan` | `updatedAt` | Timestamp | `createLaporan`, lalu klien `serverTimestamp()` di setiap perubahan | Waktu perubahan terakhir |
+| 4.2 | `laporan` | `assignedAt` | Timestamp | klien `serverTimestamp()` (rules: `== request.time`) | Waktu Ketua RT ditunjuk |
+| 4.2 | `laporan` | `verifiedAt` | Timestamp | klien `serverTimestamp()` (rules: `== request.time`) | Waktu hasil disetujui |
+| 4.2a | `laporanPrivat` | `createdAt` | Timestamp | `createLaporan` | Sama dengan `laporan.createdAt` |
+| 4.3 | `komentar` | `createdAt` | Timestamp | Cloud Function `kirimKomentar` | Urutan komentar (terlama di atas) |
+| 4.3a | `komentarPrivat` | `createdAt` | Timestamp | `kirimKomentar` | |
+| 4.4 | `notifikasi` | `createdAt` | Timestamp | Cloud Functions (`onStatusUpdate`, `onNewComment`) | Urutan notifikasi (terbaru di atas) |
+
+Kalimat untuk paragraf setelah Tabel 4.1: *"Seluruh field waktu bertipe Timestamp dan diisi oleh server Firebase (`FieldValue.serverTimestamp()`),
+bukan oleh jam perangkat, sehingga urutan data konsisten meskipun jam ponsel pengguna salah. Security Rules menolak nilai waktu yang tidak
+sama dengan waktu permintaan (`request.time`). Waktu ditampilkan dalam zona WIB (Asia/Jakarta)."*
 
 **Langkah dokumen:**
-- [ ] Perbarui Tabel 4.2–4.4 (nama field, tipe `Timestamp`), paragraf setelah Tabel 4.1, dan ERD.
-- [ ] Jika memilih tetap Long, tulis eksplisit "Long (epoch milidetik)" dan alasannya, dan samakan notifikasi.
+- [ ] Perbarui Tabel 4.1–4.4 sesuai tabel tipe data final di atas: `timestamp` → `createdAt`/`updatedAt` Timestamp. Perbarui juga
+      paragraf setelah Tabel 4.1 dan ERD (poin 5).
+- [ ] Bab 4.1.3: aturan waktu (`createdAt`/`updatedAt == request.time`, `createdAt` tidak bisa diubah).
+- [ ] Bab 4.1.4 / gambar layar: tanggal kini tampil di Riwayat, Daftar, Detail, dan komentar (perlu tangkapan layar baru).
+- [x] ~~Jika memilih tetap Long~~ → tidak dipakai; diputuskan Timestamp.
 
 **Cek kode (8 Des 2026):**
 - `laporan.timestamp`: **Long, epoch milidetik**, `System.currentTimeMillis()` (jam HP) di `PengaduanScreen.kt:220`.

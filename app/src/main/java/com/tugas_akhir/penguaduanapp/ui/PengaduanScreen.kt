@@ -26,6 +26,7 @@ import androidx.navigation.NavController
 import androidx.navigation.compose.rememberNavController
 import coil.compose.AsyncImage
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.functions.FirebaseFunctions
 import com.tugas_akhir.penguaduanapp.REGION_FUNCTIONS
@@ -255,7 +256,8 @@ fun PengaduanScreen(navController: NavController) {
                                         fotoRef.downloadUrl
                                     }
                                     .addOnSuccessListener { url ->
-                                        db.collection("laporan").document(laporanId).update("imageUrl", url.toString())
+                                        db.collection("laporan").document(laporanId)
+                                            .update("imageUrl", url.toString(), "updatedAt", FieldValue.serverTimestamp())
                                             .addOnSuccessListener { selesai("Laporan terkirim!") }
                                             .addOnFailureListener { e ->
                                                 selesai("Laporan terkirim, tetapi foto gagal disimpan. ${pesanError(e)}")

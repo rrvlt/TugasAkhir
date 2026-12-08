@@ -46,7 +46,7 @@ fun rememberLaporanSaya(uid: String?): LaporanSaya {
                 ids.filter { it !in perDokumen }.forEach { id ->
                     perDokumen[id] = db.collection("laporan").document(id).addSnapshotListener { doc, err ->
                         if (err == null && doc != null && doc.exists()) {
-                            val data = doc.data!!.toMutableMap().apply { put("id", doc.id) }
+                            val data = doc.dataPerkiraan()!!.toMutableMap().apply { put("id", doc.id) }
                             dataPerId = dataPerId + (id to data)
                         }
                     }

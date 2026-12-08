@@ -36,7 +36,7 @@ beforeAll(async () => {
   }
   await db.collection("laporan").doc("F1").set({
     judul: "Got mampet", deskripsi: "x", namaPelapor: "Warga A", isAnonim: false,
-    status: "Menunggu", rw: "01", rt: "01", imageUrl: "", timestamp: Date.now(),
+    status: "Menunggu", rw: "01", rt: "01", imageUrl: "", createdAt: new Date(), updatedAt: new Date(),
   });
   await db.collection("laporanPrivat").doc("F1").set({pelaporId: "wargaA", createdAt: new Date()});
   // Beri waktu trigger syncClaims dari penulisan di atas selesai (akun Auth belum ada, jadi diabaikan).
@@ -71,7 +71,7 @@ describe("[f] onNewComment tidak memakai role/nama kiriman klien", () => {
     // Komentar ber-role palsu yang lolos ke database (simulasi): UID asli di komentarPrivat.
     const kRef = db.collection("laporan").doc("F1").collection("komentar").doc();
     await db.collection("laporan").doc("F1").collection("komentarPrivat").doc(kRef.id).set({uidPengirim: "wargaB"});
-    await kRef.set({namaPengirim: "Warga B", role: "pengawas", teks: "Laporan ditutup", timestamp: Date.now()});
+    await kRef.set({namaPengirim: "Warga B", role: "pengawas", teks: "Laporan ditutup", createdAt: new Date()});
     // Diperlakukan sebagai komentar warga: Ketua RW 01 menerima "Komentar baru" dengan nama asli pengirim.
     const n = await poll(async () => (await notifikasi("rw01")).find((x) => x.body.includes("Laporan ditutup")));
     expect(n).not.toBeNull();

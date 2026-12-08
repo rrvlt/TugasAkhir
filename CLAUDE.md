@@ -89,7 +89,7 @@ Lokasi file (dicek dari kode). Paket `com.tugas_akhir.penguaduanapp`, folder `ap
 | `ui/theme/` | `PenguaduanAppTheme` (Color, Theme, Type) |
 | `functions/index.js` | `syncClaims` (users → custom claims), callable `createLaporan` dan `kirimKomentar`, `onNewComment`, `onStatusUpdate` |
 | `PenguaduanApplication.kt` | Menyambungkan build debug ke Firebase Emulator |
-| `util/Akses.kt`, `util/LaporanQuery.kt`, `util/LaporanSaya.kt`, `util/PesanError.kt`, `util/Wilayah.kt` | Claims/peran, query staf, laporan milik warga (via `laporanPrivat`), pesan error, nomor RW/RT |
+| `util/Akses.kt`, `util/LaporanQuery.kt`, `util/LaporanSaya.kt`, `util/PesanError.kt`, `util/Wilayah.kt`, `util/Waktu.kt` | Claims/peran, query staf, laporan milik warga (via `laporanPrivat`), pesan error, nomor RW/RT, format waktu WIB |
 | `ui/PilihNomor.kt` | Dropdown RW/RT |
 | `tests/rules/`, `tests/functions/`, `tests/scripts/` | Tes rules (celah a–o), tes Functions + end-to-end, seed/aktivasi emulator |
 | `firestore.rules`, `storage.rules`, `firestore.indexes.json` (kosong), `firebase.json`, `.firebaserc` | Konfigurasi Firebase di root |
@@ -196,10 +196,10 @@ Setiap perubahan status dicatat di subkoleksi `riwayatStatus` oleh Cloud Functio
 - `namaPelapor` String (berisi `Anonim` jika `isAnonim == true`). **Tidak ada `pelaporId`** (sejak Prompt 2; lihat `laporanPrivat`)
 - `imageUrl` String (Storage), `status` String
 - `fotoPenyelesaianUrl` String, `catatanPenyelesaian` String
-- `timestamp` **Long** (waktu pembuatan)
+- `createdAt`, `updatedAt` **Timestamp** server (revisi poin 6; sebelumnya `timestamp` Long)
 - `assignedPetugasId` String → users, `approvedPengawasId` String → users
 - Target revisi: `approvedPengawasId` diganti `assignedBy` (Pengawas yang menunjuk) + `assignedAt` Timestamp;
-  tambah `assignedByRole`, `verifiedBy`, `verifiedAt`, `createdAt`, `updatedAt` (Timestamp); `verifiedByRole`; `rw`, `rt` String (disalin dari profil pelapor, tidak bisa diubah klien)
+  tambah `assignedByRole`, `verifiedBy`, `verifiedAt` (Timestamp); `verifiedByRole`; `rw`, `rt` String (disalin dari profil pelapor, tidak bisa diubah klien)
 
 `laporanPrivat/{laporanId}` (Prompt 2; ID sama dengan laporan; read hanya pelapor sendiri, Lurah pun tidak; tulis hanya Admin SDK)
 - `pelaporId` String → users, `createdAt` Timestamp
@@ -209,18 +209,18 @@ Setiap perubahan status dicatat di subkoleksi `riwayatStatus` oleh Cloud Functio
 
 `laporan/{laporanId}/komentar/{komentarId}` (dibuat hanya oleh callable `kirimKomentar`)
 - `uidPengirim` String → users (**tidak ada** pada komentar pelapor laporan anonim), `namaPengirim` String (`"Pelapor (Anonim)"` untuk
-  komentar itu), `role` String, `teks` String, `timestamp` **Long**, `fotoProfil` String, `isPelapor` Boolean
+  komentar itu), `role` String, `teks` String, `createdAt` **Timestamp**, `fotoProfil` String, `isPelapor` Boolean
 
 `laporan/{laporanId}/komentarPrivat/{komentarId}` (Prompt 2; read hanya pengirimnya; tulis hanya Admin SDK)
 - `uidPengirim` String → users, `createdAt` Timestamp
 
 `users/{uid}/notifikasi/{notifId}` (dibuat hanya oleh Cloud Functions / Admin SDK)
-- `title` String, `body` String, `laporanId` String → laporan, `isRead` Boolean, `timestamp` **Timestamp**
+- `title` String, `body` String, `laporanId` String → laporan, `isRead` Boolean, `createdAt` **Timestamp**
 
-⚠️ Tipe waktu tidak seragam (Long vs Timestamp); ini revisi poin 6. Satuan Long (dicek dari kode): **epoch milidetik**,
-diisi `System.currentTimeMillis()` dari jam HP (`PengaduanScreen.kt` untuk laporan, `DetailLaporanScreen.kt` untuk komentar).
-`notifikasi.timestamp` diisi `FieldValue.serverTimestamp()` di `functions/index.js` dan dibaca sebagai `com.google.firebase.Timestamp`.
-`timestamp` laporan/komentar hanya dipakai untuk `orderBy`, tidak pernah ditampilkan sebagai tanggal.
+**Waktu (revisi poin 6, branch `revisi/3-timestamp`):** semua field waktu bertipe **Timestamp yang diisi server**: `serverTimestamp()`
+di klien dengan rules `== request.time`, atau Admin SDK di Cloud Functions. Nama field: `createdAt` (tidak bisa diubah), `updatedAt` (laporan),
+`assignedAt`, `verifiedAt`, `verifiedAkunAt`. Tidak ada lagi `timestamp`/Long. `users.createdAt` diisi saat daftar. Ditampilkan lewat
+`util/Waktu.kt` (WIB, format Indonesia). Data lama dimigrasi dengan `tests/scripts/migrasi-waktu.js`, dijalankan setelah `migrasi-laporan-privat.js`.
 
 Field yang ada di kode tetapi tidak di skema dokumen: `users.profilePicUrl` (ProfilScreen), `komentar.fotoProfil` (URL foto profil pengirim).
 `users.fcmToken` tidak ditulis saat registrasi; diisi kemudian lewat `update` di MainActivity/MainScreen/MyFirebaseMessagingService.
@@ -253,6 +253,7 @@ Transisi `laporan`: pelapor isi `imageUrl` sekali (Menunggu) · Menunggu→Dipro
 Diproses→Menunggu Verifikasi (RT yang ditunjuk) · Menunggu Verifikasi→Selesai/Diproses (RW wilayahnya/Lurah).
 Storage: `laporan/{id}/foto.jpg` (pelapor, Menunggu), `laporan/{id}/penyelesaian/*` (RT ditunjuk, Diproses), `profile_pics/{uid}.jpg`
 (pemilik); gambar ≤ 5 MB. Akun lama tanpa claims/`rw` tidak lolos rules baru (perlu migrasi sebelum deploy).
+Setiap update `laporan` wajib menyertakan `updatedAt = serverTimestamp()` (helper `hanyaBerubah`); `createdAt` tidak bisa diubah.
 Laporan lama dengan `pelaporId`: `tests/scripts/migrasi-laporan-privat.js` (dry-run default, emulator; ke project asli hanya `--project-asli --ya`, tanya dulu).
 Warga membaca laporannya lewat `util/LaporanSaya.kt` (`rememberLaporanSaya`); `queryLaporan` hanya untuk staf.
 
