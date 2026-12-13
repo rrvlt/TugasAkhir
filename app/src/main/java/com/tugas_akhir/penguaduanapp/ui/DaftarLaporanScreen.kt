@@ -17,7 +17,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import coil.compose.AsyncImage
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
+import com.tugas_akhir.penguaduanapp.util.pesanError
+import com.tugas_akhir.penguaduanapp.util.queryLaporan
+import com.tugas_akhir.penguaduanapp.util.formatWaktu
+import com.tugas_akhir.penguaduanapp.util.waktu
+import com.tugas_akhir.penguaduanapp.util.dataPerkiraan
+import com.tugas_akhir.penguaduanapp.util.rememberAkses
 import com.google.firebase.firestore.Query
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -26,27 +33,34 @@ fun DaftarLaporanScreen(navController: NavController) {
     var laporanList by remember { mutableStateOf<List<Map<String, Any>>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
 
-    LaunchedEffect(Unit) {
-        val db = FirebaseFirestore.getInstance()
-        // Listen to all reports in real-time
-        db.collection("laporan")
-            .orderBy("timestamp", Query.Direction.DESCENDING)
-            .addSnapshotListener { snapshots, e ->
-                if (e != null) {
-                    isLoading = false
-                    return@addSnapshotListener
-                }
+    val akses = rememberAkses()
+    val uid = FirebaseAuth.getInstance().currentUser?.uid
+    var pesanGagal by remember { mutableStateOf<String?>(null) }
 
-                if (snapshots != null) {
-                    val list = snapshots.documents.map { doc ->
-                        val data = doc.data?.toMutableMap() ?: mutableMapOf()
-                        data["id"] = doc.id
-                        data
+    // Antrean sesuai peran: RT = laporan yang ditugaskan kepadanya, RW = laporan RW-nya, Lurah = semua.
+    DisposableEffect(uid, akses) {
+        val a = akses
+        val reg = if (uid != null && a != null) {
+            queryLaporan(FirebaseFirestore.getInstance(), uid, a)
+                ?.orderBy("createdAt", Query.Direction.DESCENDING)
+                ?.addSnapshotListener { snapshots, e ->
+                    if (e != null) {
+                        pesanGagal = pesanError(e)
+                        isLoading = false
+                        return@addSnapshotListener
                     }
-                    laporanList = list
+                    if (snapshots != null) {
+                        laporanList = snapshots.documents.map { doc ->
+                            val data = doc.dataPerkiraan()?.toMutableMap() ?: mutableMapOf()
+                            data["id"] = doc.id
+                            data
+                        }
+                        pesanGagal = null
+                    }
+                    isLoading = false
                 }
-                isLoading = false
-            }
+        } else null
+        onDispose { reg?.remove() }
     }
 
     Scaffold { paddingValues ->
@@ -62,7 +76,11 @@ fun DaftarLaporanScreen(navController: NavController) {
                 )
             } else if (laporanList.isEmpty()) {
                 Text(
-                    text = "Belum ada laporan masuk",
+                    text = pesanGagal ?: when {
+                        akses?.isPetugas == true -> "Belum ada laporan yang ditugaskan kepada Anda"
+                        akses?.isPengawas == true -> "Belum ada laporan di RW ${akses.rw}"
+                        else -> "Belum ada laporan masuk"
+                    },
                     modifier = Modifier.align(Alignment.Center),
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -210,6 +228,12 @@ fun LaporanOfficerCard(laporan: Map<String, Any>, onClick: () -> Unit) {
                         )
                     }
                 }
+
+                Text(
+                    text = "Dikirim ${formatWaktu(laporan.waktu("createdAt"))}",
+                    style = MaterialTheme.typography.labelSmall.copy(color = MaterialTheme.colorScheme.outline),
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
 
                 Text(
                     text = deskripsi,

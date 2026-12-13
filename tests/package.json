@@ -1,0 +1,24 @@
+{
+  "name": "sipadu-tests",
+  "private": true,
+  "description": "Tes Security Rules dan Cloud Functions di Firebase Emulator (tidak pernah ke project asli)",
+  "scripts": {
+    "test:rules": "firebase emulators:exec --config ../firebase.json --only firestore,storage --project demo-sipadu \"jest rules --runInBand\"",
+    "test:functions": "firebase emulators:exec --config ../firebase.json --only auth,firestore,functions,storage --project demo-sipadu \"jest functions --runInBand\"",
+    "test": "npm run test:rules && npm run test:functions",
+    "emulators": "firebase emulators:start --config ../firebase.json --project ta-app-pengaduan --import ./emulator-data --export-on-exit ./emulator-data",
+    "seed": "node scripts/seed-emulator.js",
+    "aktifkan-warga": "node scripts/aktifkan-warga.js"
+  },
+  "jest": {
+    "testEnvironment": "node",
+    "testTimeout": 30000
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^6.0.0",
+    "firebase": "^13.4.0",
+    "firebase-admin": "^13.10.0",
+    "firebase-tools": "^15.38.1",
+    "jest": "^30.5.2"
+  }
+}

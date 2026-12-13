@@ -28,6 +28,10 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.PropertyName
 import com.google.firebase.Timestamp
+import com.tugas_akhir.penguaduanapp.util.queryLaporan
+import com.tugas_akhir.penguaduanapp.util.formatWaktuSingkat
+import com.tugas_akhir.penguaduanapp.util.rememberLaporanSaya
+import com.tugas_akhir.penguaduanapp.util.rememberAkses
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -37,7 +41,7 @@ data class Notifikasi(
     val body: String = "",
     val laporanId: String = "",
     @get:PropertyName("isRead") @set:PropertyName("isRead") var isRead: Boolean = false,
-    val timestamp: Timestamp? = null
+    val createdAt: Timestamp? = null
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -46,7 +50,7 @@ fun HomeScreen(rootNavController: NavController) {
     val uid = FirebaseAuth.getInstance().currentUser?.uid
     val db = FirebaseFirestore.getInstance()
     var nama by remember { mutableStateOf("...") }
-    var role by remember { mutableStateOf("") }
+    val akses = rememberAkses()
     var notifikasiList by remember { mutableStateOf<List<Notifikasi>>(emptyList()) }
     var totalLaporan by remember { mutableIntStateOf(0) }
     var laporanSelesai by remember { mutableIntStateOf(0) }
@@ -57,41 +61,47 @@ fun HomeScreen(rootNavController: NavController) {
 
     LaunchedEffect(uid) {
         if (uid != null) {
-            // Fetch User Data
-            db.collection("users").document(uid)
-                .get()
+            db.collection("users").document(uid).get()
                 .addOnSuccessListener { document ->
                     nama = document.getString("nama") ?: "Warga"
-                    role = document.getString("role") ?: "Warga"
                 }
-                .addOnFailureListener { _ ->
-                    // Handle failure gracefully
-                }
+                .addOnFailureListener { e -> Log.w("Home", "Gagal memuat profil", e) }
+        }
+    }
 
-            // Real-time Statistics
-            db.collection("laporan")
-                .addSnapshotListener { snapshot, error ->
-                    if (error != null) {
-                        return@addSnapshotListener
-                    }
-                    if (snapshot != null) {
-                        val allLaporan = snapshot.documents
-                        if (role == "Warga") {
-                            // Only count user's own reports
-                            val myLaporan = allLaporan.filter { it.getString("uid") == uid }
-                            totalLaporan = myLaporan.size
-                            laporanSelesai = myLaporan.count { it.getString("status") == "Selesai" }
-                        } else {
-                            // Officers/Admins see global stats
-                            totalLaporan = allLaporan.size
-                            laporanSelesai = allLaporan.count { it.getString("status") == "Selesai" }
-                        }
-                    }
-                }
+    // Statistik warga: hanya laporannya sendiri (lewat laporanPrivat, karena laporan tidak memuat pelaporId).
+    val laporanSaya = rememberLaporanSaya(if (akses?.isWarga == true) uid else null)
+    LaunchedEffect(laporanSaya.daftar, akses) {
+        val daftar = laporanSaya.daftar
+        if (akses?.isWarga == true && daftar != null) {
+            totalLaporan = daftar.size
+            laporanSelesai = daftar.count { it["status"] == "Selesai" }
+        }
+    }
 
-            // Real-time Notifications
+    // Statistik staf real-time, hanya dari laporan yang boleh dibaca peran ini (lihat queryLaporan).
+    DisposableEffect(uid, akses) {
+        val a = akses
+        val reg = if (uid != null && a != null && a.siap && a.isStaf) {
+            queryLaporan(db, uid, a)?.addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    Log.w("Home", "Statistik tidak dapat dimuat", error)
+                    return@addSnapshotListener
+                }
+                if (snapshot != null) {
+                    totalLaporan = snapshot.size()
+                    laporanSelesai = snapshot.documents.count { it.getString("status") == "Selesai" }
+                }
+            }
+        } else null
+        onDispose { reg?.remove() }
+    }
+
+    // Notifikasi real-time
+    DisposableEffect(uid) {
+        val reg = if (uid != null) {
             db.collection("users").document(uid).collection("notifikasi")
-                .orderBy("timestamp", Query.Direction.DESCENDING)
+                .orderBy("createdAt", Query.Direction.DESCENDING)
                 .limit(20)
                 .addSnapshotListener { snapshot, error ->
                     if (error != null) {
@@ -104,7 +114,8 @@ fun HomeScreen(rootNavController: NavController) {
                         }
                     }
                 }
-        }
+        } else null
+        onDispose { reg?.remove() }
     }
 
     Scaffold(
@@ -234,7 +245,7 @@ fun HomeScreen(rootNavController: NavController) {
                 )
             }
 
-            if (role.equals("Petugas", ignoreCase = true) || role.equals("Pengawas", ignoreCase = true)) {
+            if (akses?.isStaf == true) {
                 Spacer(modifier = Modifier.height(16.dp))
 
                 // Statistics Section Title
@@ -429,9 +440,7 @@ fun StatCard(
 fun NotificationItem(notif: Notifikasi, onClick: () -> Unit, onDelete: () -> Unit) {
     val backgroundColor = if (notif.isRead) Color.Transparent else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.2f)
     val fontWeight = if (notif.isRead) FontWeight.Normal else FontWeight.Bold
-    val sdf = SimpleDateFormat("dd MMM, HH:mm", Locale("id", "ID"))
-    val date = notif.timestamp?.toDate() ?: java.util.Date()
-    val dateString = sdf.format(date)
+    val dateString = formatWaktuSingkat(notif.createdAt)
 
     Column(
         modifier = Modifier

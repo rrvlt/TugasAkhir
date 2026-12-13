@@ -24,7 +24,16 @@ android {
     }
 
     buildTypes {
+        // Build debug memakai Firebase Emulator (tidak menyentuh project asli).
+        // Matikan dengan: gradlew.bat assembleDebug -PuseEmulator=false
+        // HP fisik: -PemulatorHost=<IP komputer> (default 10.0.2.2 = komputer dilihat dari emulator Android).
+        debug {
+            buildConfigField("boolean", "USE_EMULATOR", (project.findProperty("useEmulator") ?: "true").toString())
+            buildConfigField("String", "EMULATOR_HOST", "\"${project.findProperty("emulatorHost") ?: "10.0.2.2"}\"")
+        }
         release {
+            buildConfigField("boolean", "USE_EMULATOR", "false")
+            buildConfigField("String", "EMULATOR_HOST", "\"\"")
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -38,6 +47,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 
@@ -67,6 +77,7 @@ dependencies {
     implementation("com.google.firebase:firebase-messaging") // Untuk notifikasi real-time FCM (kebaruan penelitian)
     implementation("androidx.navigation:navigation-compose:2.7.7")
     implementation("com.google.firebase:firebase-firestore")
+    implementation("com.google.firebase:firebase-functions") // Callable createLaporan, kirimKomentar
     implementation("com.google.firebase:firebase-storage")
     implementation("io.coil-kt:coil-compose:2.6.0")
 }

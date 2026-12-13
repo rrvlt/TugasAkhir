@@ -22,8 +22,14 @@ import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import androidx.navigation.compose.rememberNavController
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.tugas_akhir.penguaduanapp.ui.theme.PenguaduanAppTheme
+import com.tugas_akhir.penguaduanapp.util.Peran
+import com.tugas_akhir.penguaduanapp.util.Wilayah
+import com.tugas_akhir.penguaduanapp.util.pesanError
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 
 @Composable
 fun RegisterScreen(navController: NavController) {
@@ -31,6 +37,8 @@ fun RegisterScreen(navController: NavController) {
     var name by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    var rw by remember { mutableStateOf<String?>(null) }
+    var rt by remember { mutableStateOf<String?>(null) }
     var isLoading by remember { mutableStateOf(false) }
 
     Surface(
@@ -40,7 +48,8 @@ fun RegisterScreen(navController: NavController) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 32.dp),
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 32.dp, vertical = 24.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -122,44 +131,77 @@ fun RegisterScreen(navController: NavController) {
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
             )
 
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // Wilayah tempat tinggal (Kelurahan Bukit Duri): pilih RW dulu, lalu RT di RW itu.
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                PilihNomor(
+                    label = "RW", nilai = rw, pilihan = Wilayah.NOMOR_RW,
+                    onPilih = { if (it != rw) { rw = it; rt = null } },
+                    modifier = Modifier.weight(1f)
+                )
+                PilihNomor(
+                    label = "RT", nilai = rt, pilihan = Wilayah.NOMOR_RT,
+                    onPilih = { rt = it }, enabled = rw != null,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Text(
+                text = "Akun akan diverifikasi oleh Ketua RW Anda sebelum dapat membuat laporan.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 8.dp)
+            )
+
             Spacer(modifier = Modifier.height(32.dp))
 
             // Register Button
             Button(
                 onClick = {
-                    if (name.isEmpty() || email.isEmpty() || password.isEmpty()) {
-                        Toast.makeText(context, "Harap isi semua field", Toast.LENGTH_SHORT).show()
-                    } else {
-                        isLoading = true
-                        FirebaseAuth.getInstance().createUserWithEmailAndPassword(email, password)
-                            .addOnCompleteListener { task ->
-                                if (task.isSuccessful) {
-                                    val uid = task.result?.user?.uid
-                                    val userData = hashMapOf(
-                                        "nama" to name,
-                                        "email" to email,
-                                        "role" to "warga"
-                                    )
-
-                                    if (uid != null) {
-                                        FirebaseFirestore.getInstance().collection("users").document(uid)
-                                            .set(userData)
-                                            .addOnSuccessListener {
-                                                Toast.makeText(context, "Pendaftaran Berhasil!", Toast.LENGTH_SHORT).show()
-                                                isLoading = false
-                                                navController.navigate("login")
-                                            }
-                                            .addOnFailureListener { _ ->
-                                                isLoading = false
-                                                Toast.makeText(context, "Gagal memproses: Periksa koneksi internet atau server Anda.", Toast.LENGTH_SHORT).show()
-                                            }
-                                    }
-                                } else {
-                                    isLoading = false
-                                    Toast.makeText(context, "Gagal memproses: Periksa koneksi internet atau server Anda.", Toast.LENGTH_SHORT).show()
-                                }
-                            }
+                    if (name.isBlank() || email.isBlank() || password.isEmpty() || rw == null || rt == null) {
+                        Toast.makeText(context, "Harap isi semua field, termasuk RW dan RT", Toast.LENGTH_SHORT).show()
+                        return@Button
                     }
+                    isLoading = true
+                    val auth = FirebaseAuth.getInstance()
+                    auth.createUserWithEmailAndPassword(email.trim(), password)
+                        .addOnSuccessListener { result ->
+                            val user = result.user ?: return@addOnSuccessListener
+                            // Pendaftaran mandiri selalu warga dan menunggu verifikasi Ketua RW (ditegakkan rules).
+                            val userData = hashMapOf(
+                                "nama" to name.trim(),
+                                "email" to email.trim(),
+                                "role" to Peran.WARGA,
+                                "rw" to rw,
+                                "rt" to rt,
+                                "statusAkun" to "menunggu",
+                                "aktif" to true,
+                                "createdAt" to FieldValue.serverTimestamp() // rules: == request.time
+                            )
+                            FirebaseFirestore.getInstance().collection("users").document(user.uid)
+                                .set(userData)
+                                .addOnSuccessListener {
+                                    isLoading = false
+                                    Toast.makeText(
+                                        context,
+                                        "Pendaftaran berhasil. Akun menunggu verifikasi Ketua RW $rw.",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                    navController.navigate("main") {
+                                        popUpTo("login") { inclusive = true }
+                                    }
+                                }
+                                .addOnFailureListener { e ->
+                                    // Jangan tinggalkan akun Auth tanpa profil.
+                                    user.delete()
+                                    isLoading = false
+                                    Toast.makeText(context, pesanError(e), Toast.LENGTH_SHORT).show()
+                                }
+                        }
+                        .addOnFailureListener { e ->
+                            isLoading = false
+                            Toast.makeText(context, pesanError(e), Toast.LENGTH_SHORT).show()
+                        }
                 },
                 modifier = Modifier
                     .fillMaxWidth()

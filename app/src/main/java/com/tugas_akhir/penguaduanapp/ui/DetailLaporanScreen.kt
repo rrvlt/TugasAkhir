@@ -4,7 +4,7 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -31,9 +31,22 @@ import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import coil.compose.AsyncImage
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.functions.FirebaseFunctions
+import com.tugas_akhir.penguaduanapp.util.formatWaktu
+import com.tugas_akhir.penguaduanapp.util.formatWaktuSingkat
+import com.tugas_akhir.penguaduanapp.util.waktu
+import com.tugas_akhir.penguaduanapp.util.dataPerkiraan
+import com.tugas_akhir.penguaduanapp.REGION_FUNCTIONS
 import com.google.firebase.firestore.Query
 import com.google.firebase.storage.FirebaseStorage
+import com.google.firebase.storage.StorageMetadata
+import com.tugas_akhir.penguaduanapp.util.Akses
+import com.tugas_akhir.penguaduanapp.util.Peran
+import com.tugas_akhir.penguaduanapp.util.StatusBerubahException
+import com.tugas_akhir.penguaduanapp.util.pesanError
+import com.tugas_akhir.penguaduanapp.util.rememberAkses
 import java.util.*
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -44,20 +57,19 @@ fun DetailLaporanScreen(navController: NavController, laporanId: String) {
     val auth = FirebaseAuth.getInstance()
     val storage = FirebaseStorage.getInstance()
     val currentUid = auth.currentUser?.uid ?: ""
+    val akses = rememberAkses()
 
     var laporan by remember { mutableStateOf<Map<String, Any>?>(null) }
-    var userRole by remember { mutableStateOf("") }
+    var pesanGagalMuat by remember { mutableStateOf<String?>(null) }
     var userNama by remember { mutableStateOf("") }
-    var currentUserProfilePic by remember { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(true) }
-
-    // State untuk nama petugas yang ditugaskan
-    var namaPetugasAssigned by remember { mutableStateOf("") }
 
     // State Form Penyelesaian
     var catatanPenyelesaian by remember { mutableStateOf("") }
     var selectedImageUri by remember { mutableStateOf<Uri?>(null) }
     var isUploading by remember { mutableStateOf(false) }
+    var sedangMemproses by remember { mutableStateOf(false) }
+    var tampilDialogTunjuk by remember { mutableStateOf(false) }
 
     // State Komentar
     var inputKomentarText by remember { mutableStateOf("") }
@@ -66,70 +78,108 @@ fun DetailLaporanScreen(navController: NavController, laporanId: String) {
     val imagePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
-        selectedImageUri = uri
+        if (uri != null && ukuranFile(context, uri) >= BATAS_FOTO) {
+            Toast.makeText(context, "Ukuran foto maksimal 5 MB.", Toast.LENGTH_SHORT).show()
+        } else {
+            selectedImageUri = uri
+        }
     }
 
-    // 1. Fetch Current User's Profile Picture & Info
+    // 1. Profil pengguna yang masuk (nama dipakai di komentar; rules mencocokkannya dengan users/{uid}).
     LaunchedEffect(currentUid) {
         if (currentUid.isNotEmpty()) {
             db.collection("users").document(currentUid).get()
                 .addOnSuccessListener { doc ->
-                    userRole = doc.getString("role") ?: "warga"
-                    userNama = doc.getString("nama") ?: "User"
-                    currentUserProfilePic = doc.getString("profilePicUrl") ?: ""
-                }
-                .addOnFailureListener { _ ->
-                    // Optional: handle failure without crashing
+                    userNama = doc.getString("nama") ?: ""
                 }
         }
     }
 
-    // Listener Real-time untuk Data Laporan
+    // 2. Listener real-time data laporan
     DisposableEffect(laporanId) {
-        val docRef = db.collection("laporan").document(laporanId)
-        val listener = docRef.addSnapshotListener { snapshot, error ->
+        val listener = db.collection("laporan").document(laporanId).addSnapshotListener { snapshot, error ->
             if (error != null) {
+                pesanGagalMuat = pesanError(error)
                 isLoading = false
                 return@addSnapshotListener
             }
             if (snapshot != null && snapshot.exists()) {
-                laporan = snapshot.data
+                laporan = snapshot.dataPerkiraan()
             }
             isLoading = false
         }
-        onDispose {
-            listener.remove()
-        }
+        onDispose { listener.remove() }
     }
 
-    // 2. Restore Real-time Komentar Listener
-    LaunchedEffect(laporanId) {
-        db.collection("laporan").document(laporanId)
+    // 3. Listener real-time komentar (dilepas saat layar ditutup)
+    DisposableEffect(laporanId) {
+        val listener = db.collection("laporan").document(laporanId)
             .collection("komentar")
-            .orderBy("timestamp", Query.Direction.ASCENDING)
+            .orderBy("createdAt", Query.Direction.ASCENDING)
             .addSnapshotListener { snapshots, e ->
                 if (e != null) return@addSnapshotListener
                 if (snapshots != null) {
-                    komentarList = snapshots.documents.map { it.data ?: emptyMap() }
+                    komentarList = snapshots.documents.map { it.dataPerkiraan() ?: emptyMap() }
                 }
             }
+        onDispose { listener.remove() }
     }
 
-    // Ambil assignedPetugasId dan cari nama petugasnya
     val assignedPetugasId = laporan?.get("assignedPetugasId") as? String ?: ""
-    LaunchedEffect(assignedPetugasId) {
-        if (assignedPetugasId.isNotEmpty()) {
-            db.collection("users").document(assignedPetugasId).get()
-                .addOnSuccessListener { doc ->
-                    namaPetugasAssigned = doc.getString("nama") ?: "Petugas"
-                }
-                .addOnFailureListener { _ ->
-                    // Optional: handle failure silently
-                }
-        } else {
-            namaPetugasAssigned = ""
+    // Nama Ketua RT disalin ke laporan saat penunjukan, agar warga tidak perlu membaca profil petugas.
+    val namaPetugasAssigned = laporan?.get("assignedPetugasNama") as? String ?: ""
+    val rwLaporan = laporan?.get("rw") as? String
+
+    /**
+     * Mengubah laporan dalam transaksi: status lama dicek dulu, sehingga dua orang yang bertindak bersamaan
+     * tidak saling menimpa. Security Rules tetap memvalidasi transisi dan field-nya.
+     */
+    fun ubahStatus(statusLama: String, perubahan: Map<String, Any>, pesanSukses: String, setelah: () -> Unit = {}) {
+        val ref = db.collection("laporan").document(laporanId)
+        sedangMemproses = true
+        db.runTransaction { tx ->
+            val statusSekarang = tx.get(ref).getString("status")
+            if (statusSekarang != statusLama) {
+                throw StatusBerubahException("Status laporan sudah berubah menjadi \"$statusSekarang\". Tindakan dibatalkan.")
+            }
+            // updatedAt selalu waktu server (rules: updatedAt == request.time di setiap transisi).
+            tx.update(ref, perubahan + ("updatedAt" to FieldValue.serverTimestamp()))
+            null
+        }.addOnSuccessListener {
+            sedangMemproses = false
+            Toast.makeText(context, pesanSukses, Toast.LENGTH_SHORT).show()
+            setelah()
+        }.addOnFailureListener { e ->
+            sedangMemproses = false
+            Toast.makeText(context, pesanError(e), Toast.LENGTH_LONG).show()
+            setelah()
         }
     }
+
+    if (tampilDialogTunjuk && rwLaporan != null) {
+        DialogTunjukPetugas(
+            rw = rwLaporan,
+            onTutup = { tampilDialogTunjuk = false },
+            onPilih = { petugasUid, petugasNama ->
+                tampilDialogTunjuk = false
+                val a = akses ?: return@DialogTunjukPetugas
+                ubahStatus(
+                    "Menunggu",
+                    mapOf(
+                        "status" to "Diproses",
+                        "assignedPetugasId" to petugasUid,
+                        "assignedPetugasNama" to petugasNama,
+                        "assignedBy" to currentUid,
+                        "assignedByRole" to a.role,
+                        "assignedAt" to FieldValue.serverTimestamp()
+                    ),
+                    "Laporan ditugaskan kepada $petugasNama"
+                )
+            }
+        )
+    }
+
+    val bisaKomentar = akses?.bisaTulis == true && userNama.isNotEmpty() && laporan != null
 
     Scaffold(
         topBar = {
@@ -147,69 +197,76 @@ fun DetailLaporanScreen(navController: NavController, laporanId: String) {
             )
         },
         bottomBar = {
-            Surface(
-                tonalElevation = 8.dp,
-                shadowElevation = 8.dp,
-                modifier = Modifier
-                    .navigationBarsPadding()
-                    .imePadding()
-            ) {
-                Row(
+            if (laporan != null) {
+                Surface(
+                    tonalElevation = 8.dp,
+                    shadowElevation = 8.dp,
                     modifier = Modifier
-                        .padding(16.dp)
-                        .fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
+                        .navigationBarsPadding()
+                        .imePadding()
                 ) {
-                    TextField(
-                        value = inputKomentarText,
-                        onValueChange = { inputKomentarText = it },
-                        placeholder = { Text("Tulis komentar...") },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(24.dp),
-                        colors = TextFieldDefaults.colors(
-                            focusedIndicatorColor = Color.Transparent,
-                            unfocusedIndicatorColor = Color.Transparent
-                        )
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    IconButton(
-                        onClick = {
-                            if (inputKomentarText.isNotBlank()) {
-                                // 3. Update Send Comment Logic with uidPengirim for security
-                                val commentData = hashMapOf(
-                                    "namaPengirim" to userNama,
-                                    "role" to userRole,
-                                    "teks" to inputKomentarText,
-                                    "timestamp" to System.currentTimeMillis(),
-                                    "fotoProfil" to currentUserProfilePic,
-                                    "uidPengirim" to (FirebaseAuth.getInstance().currentUser?.uid ?: "")
-                                )
-                                db.collection("laporan").document(laporanId)
-                                    .collection("komentar").add(commentData)
-                                    .addOnFailureListener { _ ->
-                                        Toast.makeText(context, "Gagal memproses: Periksa koneksi internet atau server Anda.", Toast.LENGTH_SHORT).show()
-                                    }
-                                inputKomentarText = ""
-                            }
-                        },
-                        colors = IconButtonDefaults.iconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
-                        )
+                    Row(
+                        modifier = Modifier
+                            .padding(16.dp)
+                            .fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Kirim")
+                        TextField(
+                            value = inputKomentarText,
+                            onValueChange = { if (it.length <= 1000) inputKomentarText = it },
+                            placeholder = {
+                                Text(if (akses?.bisaTulis == false) "Akun belum dapat berkomentar" else "Tulis komentar...")
+                            },
+                            enabled = bisaKomentar,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(24.dp),
+                            colors = TextFieldDefaults.colors(
+                                focusedIndicatorColor = Color.Transparent,
+                                unfocusedIndicatorColor = Color.Transparent,
+                                disabledIndicatorColor = Color.Transparent
+                            )
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        IconButton(
+                            enabled = bisaKomentar,
+                            onClick = {
+                                if (akses == null) return@IconButton
+                                val teks = inputKomentarText.trim()
+                                if (teks.isNotEmpty()) {
+                                    // Komentar dibuat Cloud Function kirimKomentar: identitas pengirim dari akun di server,
+                                    // UID ke komentarPrivat; komentar pelapor laporan anonim tampil "Pelapor (Anonim)".
+                                    inputKomentarText = ""
+                                    FirebaseFunctions.getInstance(REGION_FUNCTIONS)
+                                        .getHttpsCallable("kirimKomentar")
+                                        .call(hashMapOf("laporanId" to laporanId, "teks" to teks))
+                                        .addOnFailureListener { e ->
+                                            inputKomentarText = teks
+                                            Toast.makeText(context, pesanError(e), Toast.LENGTH_SHORT).show()
+                                        }
+                                }
+                            },
+                            colors = IconButtonDefaults.iconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            )
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Kirim")
+                        }
                     }
                 }
             }
         }
     ) { paddingValues ->
-        if (isLoading) {
+        if (isLoading || akses == null) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
             }
         } else if (laporan == null) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("Laporan tidak ditemukan")
+            Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                Text(
+                    if (pesanGagalMuat != null) "Laporan tidak dapat dibuka. $pesanGagalMuat"
+                    else "Laporan tidak ditemukan"
+                )
             }
         } else {
             val data = laporan!!
@@ -219,6 +276,7 @@ fun DetailLaporanScreen(navController: NavController, laporanId: String) {
             val deskripsi = data["deskripsi"] as? String ?: ""
             val isAnonim = data["isAnonim"] as? Boolean ?: false
             val namaPelapor = if (isAnonim) "Anonim" else (data["namaPelapor"] as? String ?: "Warga")
+            val wilayah = if (rwLaporan != null) " · RT ${data["rt"] ?: "-"} / RW $rwLaporan" else ""
 
             LazyColumn(
                 modifier = Modifier
@@ -248,10 +306,24 @@ fun DetailLaporanScreen(navController: NavController, laporanId: String) {
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Oleh: $namaPelapor",
+                        text = "Oleh: $namaPelapor$wilayah",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    // Jejak waktu (Timestamp server, ditampilkan WIB).
+                    val jejakWaktu = listOfNotNull(
+                        "Dikirim" to data.waktu("createdAt"),
+                        data.waktu("assignedAt")?.let { "Ditunjuk" to it },
+                        data.waktu("verifiedAt")?.let { "Diverifikasi" to it },
+                        data.waktu("updatedAt")?.let { "Terakhir diperbarui" to it }
+                    )
+                    jejakWaktu.forEach { (label, ts) ->
+                        Text(
+                            text = "$label: ${formatWaktu(ts)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.outline
+                        )
+                    }
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(
                         text = deskripsi,
@@ -263,8 +335,9 @@ fun DetailLaporanScreen(navController: NavController, laporanId: String) {
 
                 item {
                     WorkflowActionSection(
-                        role = userRole,
+                        akses = akses,
                         status = status,
+                        rwLaporan = rwLaporan,
                         currentUid = currentUid,
                         assignedPetugasId = assignedPetugasId,
                         namaPetugasAssigned = namaPetugasAssigned,
@@ -272,81 +345,63 @@ fun DetailLaporanScreen(navController: NavController, laporanId: String) {
                         onCatatanChange = { catatanPenyelesaian = it },
                         selectedImageUri = selectedImageUri,
                         onPickImage = { imagePickerLauncher.launch("image/*") },
-                        isUploading = isUploading,
+                        isUploading = isUploading || sedangMemproses,
                         onAction = { actionType ->
                             when (actionType) {
-                                "AMBIL_TUGAS" -> {
-                                    db.collection("laporan").document(laporanId)
-                                        .update(
-                                            "status", "Menunggu ACC Tugas",
-                                            "assignedPetugasId", currentUid
-                                        )
-                                        .addOnFailureListener { _ ->
-                                            Toast.makeText(context, "Gagal memproses: Periksa koneksi internet atau server Anda.", Toast.LENGTH_SHORT).show()
-                                        }
-                                }
-                                "APPROVE_ALOKASI" -> {
-                                    db.collection("laporan").document(laporanId)
-                                        .update(
-                                            "status", "Diproses",
-                                            "approvedPengawasId", currentUid
-                                        )
-                                        .addOnSuccessListener {
-                                            Toast.makeText(context, "Berhasil disetujui!", Toast.LENGTH_SHORT).show()
-                                        }
-                                        .addOnFailureListener { _ ->
-                                            Toast.makeText(context, "Gagal memproses: Periksa koneksi internet atau server Anda.", Toast.LENGTH_SHORT).show()
-                                        }
-                                }
+                                "TUNJUK" -> tampilDialogTunjuk = true
                                 "KIRIM_BUKTI" -> {
-                                    if (selectedImageUri == null || catatanPenyelesaian.isBlank()) {
+                                    val uri = selectedImageUri
+                                    if (uri == null || catatanPenyelesaian.isBlank()) {
                                         Toast.makeText(context, "Lengkapi foto dan catatan!", Toast.LENGTH_SHORT).show()
                                         return@WorkflowActionSection
                                     }
                                     isUploading = true
-                                    val ref = storage.reference.child("penyelesaian/${UUID.randomUUID()}.jpg")
-                                    ref.putFile(selectedImageUri!!)
-                                        .addOnSuccessListener {
-                                            ref.downloadUrl.addOnSuccessListener { downloadUrl ->
-                                                db.collection("laporan").document(laporanId)
-                                                    .update(
-                                                        "status", "Menunggu Verifikasi",
-                                                        "fotoPenyelesaianUrl", downloadUrl.toString(),
-                                                        "catatanPenyelesaian", catatanPenyelesaian
-                                                    ).addOnSuccessListener {
-                                                        isUploading = false
-                                                        Toast.makeText(context, "Bukti terkirim!", Toast.LENGTH_SHORT).show()
-                                                    }
-                                                    .addOnFailureListener { _ ->
-                                                        isUploading = false
-                                                        Toast.makeText(context, "Gagal memproses: Periksa koneksi internet atau server Anda.", Toast.LENGTH_SHORT).show()
-                                                    }
+                                    // Bukti disimpan per laporan; Storage Rules hanya mengizinkan Ketua RT yang ditunjuk.
+                                    val ref = storage.reference.child("laporan/$laporanId/penyelesaian/${UUID.randomUUID()}.jpg")
+                                    val meta = StorageMetadata.Builder()
+                                        .setContentType(context.contentResolver.getType(uri) ?: "image/jpeg")
+                                        .build()
+                                    ref.putFile(uri, meta)
+                                        .continueWithTask { task ->
+                                            if (!task.isSuccessful) throw task.exception!!
+                                            ref.downloadUrl
+                                        }
+                                        .addOnSuccessListener { downloadUrl ->
+                                            ubahStatus(
+                                                "Diproses",
+                                                mapOf(
+                                                    "status" to "Menunggu Verifikasi",
+                                                    "fotoPenyelesaianUrl" to downloadUrl.toString(),
+                                                    "catatanPenyelesaian" to catatanPenyelesaian.trim()
+                                                ),
+                                                "Bukti terkirim!"
+                                            ) {
+                                                isUploading = false
+                                                selectedImageUri = null
                                             }
                                         }
-                                        .addOnFailureListener { _ ->
+                                        .addOnFailureListener { e ->
                                             isUploading = false
-                                            Toast.makeText(context, "Gagal memproses: Periksa koneksi internet atau server Anda.", Toast.LENGTH_SHORT).show()
+                                            Toast.makeText(context, pesanError(e), Toast.LENGTH_LONG).show()
                                         }
                                 }
-                                "TOLAK_PENYELESAIAN" -> {
-                                    db.collection("laporan").document(laporanId)
-                                        .update("status", "Diproses")
-                                        .addOnSuccessListener {
-                                            Toast.makeText(context, "Laporan ditolak. Dikembalikan ke petugas untuk diperbaiki.", Toast.LENGTH_SHORT).show()
-                                        }
-                                        .addOnFailureListener { _ ->
-                                            Toast.makeText(context, "Gagal memproses: Periksa koneksi internet atau server Anda.", Toast.LENGTH_SHORT).show()
-                                        }
-                                }
+                                "TOLAK_PENYELESAIAN" -> ubahStatus(
+                                    "Menunggu Verifikasi",
+                                    mapOf("status" to "Diproses"),
+                                    "Hasil ditolak. Dikembalikan ke Ketua RT untuk diperbaiki."
+                                )
                                 "FINALIZE" -> {
-                                    db.collection("laporan").document(laporanId)
-                                        .update("status", "Selesai")
-                                        .addOnSuccessListener {
-                                            Toast.makeText(context, "Berhasil disetujui!", Toast.LENGTH_SHORT).show()
-                                        }
-                                        .addOnFailureListener { _ ->
-                                            Toast.makeText(context, "Gagal memproses: Periksa koneksi internet atau server Anda.", Toast.LENGTH_SHORT).show()
-                                        }
+                                    val a = akses
+                                    ubahStatus(
+                                        "Menunggu Verifikasi",
+                                        mapOf(
+                                            "status" to "Selesai",
+                                            "verifiedBy" to currentUid,
+                                            "verifiedByRole" to a.role,
+                                            "verifiedAt" to FieldValue.serverTimestamp()
+                                        ),
+                                        "Laporan disetujui dan selesai!"
+                                    )
                                 }
                             }
                         }
@@ -369,7 +424,6 @@ fun DetailLaporanScreen(navController: NavController, laporanId: String) {
                     )
                 }
 
-                // 4. Update Comment UI Layout (With Avatars)
                 items(komentarList) { comment ->
                     CommentItem(comment)
                 }
@@ -382,34 +436,16 @@ fun DetailLaporanScreen(navController: NavController, laporanId: String) {
     }
 }
 
-@Composable
-fun StatusBadge(status: String) {
-    val color = when (status) {
-        "Menunggu" -> Color(0xFFFFA000)
-        "Menunggu ACC Tugas" -> Color(0xFF29B6F6)
-        "Diproses" -> Color(0xFF1E88E5)
-        "Menunggu Verifikasi" -> Color(0xFF8E24AA)
-        "Selesai" -> Color(0xFF43A047)
-        else -> Color.Gray
-    }
-    Surface(
-        color = color,
-        shape = RoundedCornerShape(8.dp)
-    ) {
-        Text(
-            text = status,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-            style = MaterialTheme.typography.labelLarge,
-            color = Color.White,
-            fontWeight = FontWeight.Bold
-        )
-    }
-}
-
+/**
+ * Tombol tindak lanjut hanya untuk peran, status, dan wilayah yang diizinkan Security Rules.
+ * Ketua RW (wilayah laporan) dan Lurah: tunjuk Ketua RT, verifikasi hasil.
+ * Ketua RT yang ditunjuk: kirim bukti penyelesaian. Warga: informasi status.
+ */
 @Composable
 fun WorkflowActionSection(
-    role: String,
+    akses: Akses,
     status: String,
+    rwLaporan: String?,
     currentUid: String,
     assignedPetugasId: String,
     namaPetugasAssigned: String,
@@ -433,94 +469,90 @@ fun WorkflowActionSection(
             }
             Spacer(modifier = Modifier.height(12.dp))
 
-            if (status == "Menunggu ACC Tugas" && namaPetugasAssigned.isNotEmpty()) {
-                InfoText("Menunggu persetujuan Pengawas untuk penugasan: $namaPetugasAssigned")
-                Spacer(modifier = Modifier.height(8.dp))
-            } else if ((status == "Diproses" || status == "Menunggu Verifikasi") && namaPetugasAssigned.isNotEmpty()) {
+            if ((status == "Diproses" || status == "Menunggu Verifikasi" || status == "Selesai") &&
+                namaPetugasAssigned.isNotEmpty()
+            ) {
                 InfoText("Ditangani oleh: $namaPetugasAssigned")
                 Spacer(modifier = Modifier.height(8.dp))
             }
 
-            when (role) {
-                "petugas" -> {
-                    when (status) {
-                        "Menunggu" -> {
-                            Button(onClick = { onAction("AMBIL_TUGAS") }, modifier = Modifier.fillMaxWidth()) {
-                                Text("Ambil Tugas Ini")
-                            }
-                        }
-                        "Menunggu ACC Tugas" -> InfoText("Menunggu persetujuan Pengawas untuk mulai bekerja.")
-                        "Diproses" -> {
-                            if (assignedPetugasId == currentUid) {
-                                OutlinedTextField(
-                                    value = catatanPenyelesaian,
-                                    onValueChange = onCatatanChange,
-                                    label = { Text("Catatan Penyelesaian") },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    minLines = 3
-                                )
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Button(
-                                    onClick = onPickImage,
-                                    modifier = Modifier.fillMaxWidth(),
-                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)
-                                ) {
-                                    Icon(Icons.Default.Image, null)
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(if (selectedImageUri != null) "Foto Terpilih ✅" else "Pilih Foto Bukti")
-                                }
-                                Spacer(modifier = Modifier.height(12.dp))
-                                Button(
-                                    onClick = { onAction("KIRIM_BUKTI") },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    enabled = !isUploading
-                                ) {
-                                    if (isUploading) CircularProgressIndicator(modifier = Modifier.size(20.dp), color = Color.White)
-                                    else Text("Kirim Bukti Penyelesaian")
-                                }
-                            } else {
-                                InfoText("Petugas lain sedang mengerjakan laporan ini.")
-                            }
-                        }
-                        "Menunggu Verifikasi" -> InfoText("Pekerjaan Anda sedang diverifikasi oleh Pengawas.")
-                        "Selesai" -> InfoText("Laporan telah selesai ditangani.")
+            when {
+                // Lurah, atau Ketua RW di wilayah laporan
+                akses.bolehKelola(rwLaporan) -> when (status) {
+                    "Menunggu" -> Button(
+                        onClick = { onAction("TUNJUK") },
+                        enabled = !isUploading,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Tunjuk Ketua RT")
                     }
-                }
-                "pengawas" -> {
-                    when (status) {
-                        "Menunggu ACC Tugas" -> {
-                            Button(onClick = { onAction("APPROVE_ALOKASI") }, modifier = Modifier.fillMaxWidth()) {
-                                Text("Setujui Penugasan Petugas")
-                            }
+                    "Diproses" -> InfoText("Laporan sedang dikerjakan Ketua RT.")
+                    "Menunggu Verifikasi" -> Column(modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = { onAction("TOLAK_PENYELESAIAN") },
+                            enabled = !isUploading,
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = MaterialTheme.colorScheme.error
+                            )
+                        ) {
+                            Text("Tolak & Kembalikan ke Ketua RT")
                         }
-                        "Menunggu Verifikasi" -> {
-                            Column(modifier = Modifier.fillMaxWidth()) {
-                                OutlinedButton(
-                                    onClick = { onAction("TOLAK_PENYELESAIAN") },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    colors = ButtonDefaults.outlinedButtonColors(
-                                        contentColor = MaterialTheme.colorScheme.error
-                                    )
-                                ) {
-                                    Text("Tolak & Kembalikan ke Petugas")
-                                }
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Button(onClick = { onAction("FINALIZE") }, modifier = Modifier.fillMaxWidth()) {
-                                    Text("Setujui & Selesaikan Laporan")
-                                }
-                            }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Button(
+                            onClick = { onAction("FINALIZE") },
+                            enabled = !isUploading,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Setujui & Selesaikan Laporan")
                         }
-                        "Menunggu" -> InfoText("Menunggu Petugas mengambil laporan ini.")
-                        "Diproses" -> InfoText("Laporan sedang dalam pengerjaan oleh Petugas.")
-                        "Selesai" -> InfoText("Laporan sudah ditutup dan selesai.")
                     }
+                    "Selesai" -> InfoText("Laporan sudah ditutup dan selesai.")
+                    else -> InfoText("Status: $status")
                 }
+
+                akses.isPetugas -> when {
+                    assignedPetugasId != currentUid -> InfoText("Laporan ini tidak ditugaskan kepada Anda.")
+                    status == "Diproses" -> {
+                        OutlinedTextField(
+                            value = catatanPenyelesaian,
+                            onValueChange = { if (it.length <= 2000) onCatatanChange(it) },
+                            label = { Text("Catatan Penyelesaian") },
+                            modifier = Modifier.fillMaxWidth(),
+                            minLines = 3
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Button(
+                            onClick = onPickImage,
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)
+                        ) {
+                            Icon(Icons.Default.Image, null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(if (selectedImageUri != null) "Foto Terpilih ✅" else "Pilih Foto Bukti")
+                        }
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Button(
+                            onClick = { onAction("KIRIM_BUKTI") },
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = !isUploading
+                        ) {
+                            if (isUploading) CircularProgressIndicator(modifier = Modifier.size(20.dp), color = Color.White)
+                            else Text("Kirim Bukti Penyelesaian")
+                        }
+                    }
+                    status == "Menunggu Verifikasi" -> InfoText("Pekerjaan Anda sedang diverifikasi Ketua RW / Lurah.")
+                    status == "Selesai" -> InfoText("Laporan telah selesai ditangani.")
+                    else -> InfoText("Status: $status")
+                }
+
+                akses.isStaf -> InfoText("Laporan ini di luar wilayah Anda.")
+
                 else -> { // Warga
                     val message = when (status) {
-                        "Menunggu" -> "Laporan Anda telah diterima dan menunggu antrean."
-                        "Menunggu ACC Tugas" -> "Laporan sedang diproses alokasi petugas."
+                        "Menunggu" -> "Laporan Anda telah diterima dan menunggu penunjukan Ketua RT oleh Ketua RW."
                         "Diproses" -> "Laporan Anda sedang dikerjakan di lapangan."
-                        "Menunggu Verifikasi" -> "Pekerjaan petugas sedang diperiksa pengawas."
+                        "Menunggu Verifikasi" -> "Hasil pekerjaan sedang diperiksa Ketua RW."
                         "Selesai" -> "Laporan Anda telah selesai ditangani. Terima kasih!"
                         else -> "Status: $status"
                     }
@@ -528,6 +560,83 @@ fun WorkflowActionSection(
                 }
             }
         }
+    }
+}
+
+/**
+ * Daftar Ketua RT aktif di RW laporan. Ketua RW hanya bisa membaca akun di RW-nya (rules),
+ * dan rules penunjukan menolak RT dari RW lain, termasuk RT bernomor sama di RW berbeda.
+ */
+@Composable
+fun DialogTunjukPetugas(rw: String, onTutup: () -> Unit, onPilih: (String, String) -> Unit) {
+    val context = LocalContext.current
+    var daftar by remember { mutableStateOf<List<Triple<String, String, String>>?>(null) }
+    var pesanGagal by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(rw) {
+        FirebaseFirestore.getInstance().collection("users")
+            .whereEqualTo("role", Peran.PETUGAS)
+            .whereEqualTo("rw", rw)
+            .whereEqualTo("aktif", true)
+            .get()
+            .addOnSuccessListener { snap ->
+                daftar = snap.documents
+                    .map { Triple(it.id, it.getString("nama") ?: "Ketua RT", it.getString("rt") ?: "-") }
+                    .sortedBy { it.third }
+            }
+            .addOnFailureListener { e ->
+                pesanGagal = pesanError(e)
+                Toast.makeText(context, pesanError(e), Toast.LENGTH_SHORT).show()
+            }
+    }
+
+    AlertDialog(
+        onDismissRequest = onTutup,
+        title = { Text("Tunjuk Ketua RT — RW $rw") },
+        text = {
+            when {
+                pesanGagal != null -> Text(pesanGagal!!)
+                daftar == null -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+                daftar!!.isEmpty() -> Text("Belum ada akun Ketua RT aktif di RW $rw.")
+                else -> LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
+                    items(daftar!!) { (uid, nama, rt) ->
+                        ListItem(
+                            headlineContent = { Text(nama) },
+                            supportingContent = { Text("RT $rt / RW $rw") },
+                            modifier = Modifier.clickable { onPilih(uid, nama) }
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onTutup) { Text("Batal") } }
+    )
+}
+
+@Composable
+fun StatusBadge(status: String) {
+    val color = when (status) {
+        "Menunggu" -> Color(0xFFFFA000)
+        "Menunggu ACC Tugas" -> Color(0xFF29B6F6)
+        "Diproses" -> Color(0xFF1E88E5)
+        "Menunggu Verifikasi" -> Color(0xFF8E24AA)
+        "Selesai" -> Color(0xFF43A047)
+        else -> Color.Gray
+    }
+    Surface(
+        color = color,
+        shape = RoundedCornerShape(8.dp)
+    ) {
+        Text(
+            text = status,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+            style = MaterialTheme.typography.labelLarge,
+            color = Color.White,
+            fontWeight = FontWeight.Bold
+        )
     }
 }
 
@@ -581,6 +690,8 @@ fun CommentItem(comment: Map<String, Any>) {
     val role = comment["role"] as? String ?: "warga"
     val teks = comment["teks"] as? String ?: ""
     val fotoProfil = comment["fotoProfil"] as? String ?: ""
+    val isPelapor = comment["isPelapor"] == true
+    val waktuKomentar = formatWaktuSingkat(comment.waktu("createdAt"))
 
     Row(
         modifier = Modifier
@@ -633,7 +744,7 @@ fun CommentItem(comment: Map<String, Any>) {
                     shape = RoundedCornerShape(4.dp)
                 ) {
                     Text(
-                        text = role.uppercase(),
+                        text = if (isPelapor) "PELAPOR" else role.uppercase(),
                         modifier = Modifier.padding(horizontal = 4.dp),
                         fontSize = 10.sp,
                         color = Color.White,
@@ -642,6 +753,9 @@ fun CommentItem(comment: Map<String, Any>) {
                 }
             }
             Text(text = teks, style = MaterialTheme.typography.bodyMedium)
+            if (waktuKomentar.isNotEmpty()) {
+                Text(text = waktuKomentar, fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+            }
         }
     }
 }

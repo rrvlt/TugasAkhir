@@ -1,14 +1,66 @@
 rules_version = '2';
+
+// SIPADU — Storage Rules (revisi poin 9).
+// Kepemilikan dicek ke dokumen Firestore laporan/{laporanId} (rules lintas layanan) dan custom claims.
 service firebase.storage {
   match /b/{bucket}/o {
 
-    // Terapkan ke semua folder (foto profil, foto laporan, foto bukti)
-    match /{allPaths=**} {
-      allow read: if request.auth != null;
-
-      // Izinkan upload asalkan user sudah login dan ukuran file di bawah 20MB
-      allow write: if request.auth != null && request.resource.size < 20 * 1024 * 1024;
+    function signedIn() { return request.auth != null; }
+    function tok() { return request.auth.token; }
+    function aktif() { return signedIn() && tok().get('aktif', false) == true; }
+    function role() { return tok().get('role', ''); }
+    // Gambar saja, maksimal 5 MB.
+    function gambarValid() {
+      return request.resource.size < 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+    }
+    function laporan(id) {
+      return firestore.get(/databases/(default)/documents/laporan/$(id)).data;
+    }
+    // Identitas pelapor hanya di laporanPrivat.
+    function isPelapor(id) {
+      return firestore.get(/databases/(default)/documents/laporanPrivat/$(id)).data.pelaporId == request.auth.uid;
+    }
+    // Sama dengan canReadLaporan di firestore.rules.
+    function bolehBacaLaporan(id, d) {
+      return aktif() && (
+        role() == 'admin'
+        || (role() == 'pengawas' && tok().get('rw', '') == d.rw)
+        || (role() == 'petugas' && d.get('assignedPetugasId', '') == request.auth.uid)
+        || (role() == 'warga' && isPelapor(id)));
     }
 
+    // Foto laporan: diunggah pelapor saat membuat laporan (status Menunggu, imageUrl belum diisi).
+    match /laporan/{laporanId}/foto.jpg {
+      allow read: if bolehBacaLaporan(laporanId, laporan(laporanId));
+      allow write: if aktif() && role() == 'warga' && tok().get('statusAkun', '') == 'aktif'
+        && gambarValid()
+        && isPelapor(laporanId)
+        && laporan(laporanId).status == 'Menunggu'
+        && laporan(laporanId).imageUrl == '';
+    }
+
+    // Foto bukti penyelesaian: hanya Ketua RT yang ditunjuk, selama laporan Diproses.
+    match /laporan/{laporanId}/penyelesaian/{file} {
+      allow read: if bolehBacaLaporan(laporanId, laporan(laporanId));
+      allow write: if aktif() && role() == 'petugas'
+        && gambarValid()
+        && laporan(laporanId).get('assignedPetugasId', '') == request.auth.uid
+        && laporan(laporanId).status == 'Diproses';
+    }
+
+    // Foto profil: hanya pemilik yang menulis.
+    match /profile_pics/{file} {
+      allow read: if signedIn();
+      allow write: if signedIn() && file == request.auth.uid + '.jpg' && gambarValid();
+    }
+
+    // Path lama (data uji sebelum revisi): hanya baca.
+    match /laporan_fotos/{file} {
+      allow read: if signedIn();
+    }
+    match /penyelesaian/{file} {
+      allow read: if signedIn();
+    }
   }
 }

@@ -23,7 +23,15 @@ import androidx.navigation.NavController
 import coil.compose.AsyncImage
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.ListenerRegistration
+import android.widget.Toast
+import androidx.compose.ui.platform.LocalContext
+import com.tugas_akhir.penguaduanapp.util.pesanError
+import com.tugas_akhir.penguaduanapp.util.queryLaporan
+import com.tugas_akhir.penguaduanapp.util.formatWaktu
+import com.tugas_akhir.penguaduanapp.util.waktu
+import com.tugas_akhir.penguaduanapp.util.dataPerkiraan
+import com.tugas_akhir.penguaduanapp.util.rememberLaporanSaya
+import com.tugas_akhir.penguaduanapp.util.rememberAkses
 import com.google.firebase.firestore.Query
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -33,74 +41,51 @@ fun RiwayatScreen(navController: NavController) {
     val auth = FirebaseAuth.getInstance()
     val uid = auth.currentUser?.uid
 
-    var laporanList by remember { mutableStateOf<List<Map<String, Any>>>(emptyList()) }
-    var isLoading by remember { mutableStateOf(true) }
-    var userRole by remember { mutableStateOf("") }
+    var laporanStaf by remember { mutableStateOf<List<Map<String, Any>>>(emptyList()) }
+    var isLoadingStaf by remember { mutableStateOf(true) }
+    val context = LocalContext.current
+    val akses = rememberAkses()
+    val userRole = akses?.role ?: "warga"
 
-    // Use DisposableEffect to manage the real-time listener lifecycle
-    DisposableEffect(uid) {
-        var listenerRegistration: ListenerRegistration? = null
+    // Warga: laporan miliknya lewat laporanPrivat (laporan tidak memuat pelaporId; warga tidak bisa query laporan).
+    val laporanSaya = rememberLaporanSaya(if (akses?.isWarga == true) uid else null)
+    LaunchedEffect(laporanSaya.error) {
+        laporanSaya.error?.let { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
+    }
 
-        if (uid != null) {
-            // 1. Fetch user role first to determine visibility logic
-            db.collection("users").document(uid).get()
-                .addOnSuccessListener { userDoc ->
-                    userRole = userDoc.getString("role") ?: "warga"
-
-                    // 2. Set up the real-time listener on the main collection
-                    // We listen to the whole collection and filter manually to ensure consistency
-                    val query = db.collection("laporan")
-                        .orderBy("timestamp", Query.Direction.DESCENDING)
-
-                    listenerRegistration = query.addSnapshotListener { snapshot, error ->
-                        if (error != null) {
-                            isLoading = false
-                            return@addSnapshotListener
-                        }
-
-                        if (snapshot != null) {
-                            // 3. Create a brand new temporary mutable list (Fix for caching/deleted items)
-                            val filteredList = mutableListOf<Map<String, Any>>()
-
-                            // 4. Loop through snapshot documents and apply manual filtering
-                            for (document in snapshot.documents) {
-                                val data = document.data?.toMutableMap() ?: continue
-                                data["id"] = document.id
-                                val pelaporId = document.getString("pelaporId") ?: ""
-
-                                when (userRole) {
-                                    "warga" -> {
-                                        // Warga: ONLY add to the list if it's their own report
-                                        if (pelaporId == uid) {
-                                            filteredList.add(data)
-                                        }
-                                    }
-                                    "petugas", "pengawas" -> {
-                                        // Petugas/Pengawas: Add all reports in the system queue
-                                        filteredList.add(data)
-                                    }
-                                }
-                            }
-
-                            // 5. Set the main state to the new temporary list
-                            // This ensures deleted items (which are absent from the snapshot) are removed from the UI
-                            laporanList = filteredList
-                        }
-                        isLoading = false
+    // Staf: listener real-time pada laporan yang boleh dibaca perannya. Dilepas di onDispose.
+    DisposableEffect(uid, akses) {
+        val a = akses
+        val reg = if (uid != null && a != null && a.isStaf) {
+            queryLaporan(db, uid, a)
+                ?.orderBy("createdAt", Query.Direction.DESCENDING)
+                ?.addSnapshotListener { snapshot, error ->
+                    if (error != null) {
+                        isLoadingStaf = false
+                        Toast.makeText(context, pesanError(error), Toast.LENGTH_SHORT).show()
+                        return@addSnapshotListener
                     }
-                }
-                .addOnFailureListener { _ ->
-                    isLoading = false
-                    // Optionally, you can also add a toast here, but for screen load, just failing is okay.
+                    if (snapshot != null) {
+                        laporanStaf = snapshot.documents.mapNotNull { document ->
+                            document.dataPerkiraan()?.toMutableMap()?.apply { put("id", document.id) }
+                        }
+                    }
+                    isLoadingStaf = false
                 }
         } else {
-            isLoading = false
+            if (uid == null) isLoadingStaf = false
+            null
         }
+        onDispose { reg?.remove() }
+    }
 
-        onDispose {
-            // 6. Clean up the listener when the user leaves the screen
-            listenerRegistration?.remove()
-        }
+    val isWarga = akses?.isWarga == true
+    val laporanList = if (isWarga) laporanSaya.daftar ?: emptyList() else laporanStaf
+    val isLoading = when {
+        uid == null -> false
+        akses == null -> true
+        isWarga -> laporanSaya.daftar == null
+        else -> isLoadingStaf
     }
 
     Scaffold(
@@ -275,6 +260,11 @@ fun LaporanCard(laporan: Map<String, Any>, onClick: () -> Unit) {
                         fontWeight = if (isAnonim) FontWeight.Medium else FontWeight.Bold
                     ),
                     modifier = Modifier.padding(top = 4.dp)
+                )
+                Text(
+                    text = "Dikirim ${formatWaktu(laporan.waktu("createdAt"))}",
+                    style = MaterialTheme.typography.labelSmall.copy(color = MaterialTheme.colorScheme.outline),
+                    modifier = Modifier.padding(top = 2.dp)
                 )
 
                 Spacer(modifier = Modifier.height(14.dp))
